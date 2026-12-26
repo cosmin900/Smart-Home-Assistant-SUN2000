@@ -19,7 +19,7 @@ const CONFIG_TEMPLATES: Record<string, Record<string, unknown>> = {
   'govee-cloud': { apiKey: '', sku: 'H713C', deviceId: '', baseUrl: 'https://openapi.api.govee.com' },
 };
 
-export function Connectors(props: { isAdmin: boolean }) {
+export function Connectors(props: { isAdmin: boolean; onOpen: (key: string) => void }) {
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [types, setTypes] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -105,41 +105,14 @@ export function Connectors(props: { isAdmin: boolean }) {
                   {c.health?.status === 'error' && <div className="text-xs text-bad">{c.health.lastError}</div>}
                 </div>
                 <div className="ml-auto flex flex-wrap gap-2">
+                  <button className={btnCls} onClick={() => props.onOpen(c.key)}>
+                    Deschide
+                  </button>
                   {props.isAdmin && (
                     <>
                       <button className={btnGhostCls} onClick={() => void runAction(() => api.pollConnector(c.key))}>
                         Citește acum
                       </button>
-                      {c.type === 'shelly' && c.access === 'control' && (
-                        <>
-                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'switch', true))}>
-                            Pornește
-                          </button>
-                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'switch', false))}>
-                            Oprește
-                          </button>
-                        </>
-                      )}
-                      {c.type === 'lg-webos' && c.access === 'control' && (
-                        <>
-                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'power', true))}>
-                            Pornește TV
-                          </button>
-                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'power', false))}>
-                            Oprește TV
-                          </button>
-                        </>
-                      )}
-                      {c.type === 'govee-cloud' && c.access === 'control' && (
-                        <>
-                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'power', true))}>
-                            Pornește aeroterma
-                          </button>
-                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'power', false))}>
-                            Oprește aeroterma
-                          </button>
-                        </>
-                      )}
                       <button
                         className={btnGhostCls}
                         onClick={() => {

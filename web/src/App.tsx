@@ -5,13 +5,14 @@ import { Dashboard } from './pages/Dashboard.js';
 import { Energy } from './pages/Energy.js';
 import { Rules } from './pages/Rules.js';
 import { Connectors } from './pages/Connectors.js';
+import { DevicePage } from './pages/DevicePage.js';
 import { Crons } from './pages/Crons.js';
 import { Users } from './pages/Users.js';
 import { Events } from './pages/Events.js';
 import { btnGhostCls } from './ui.js';
 import { InstallBanner, useInstallPrompt } from './InstallPrompt.js';
 
-type Page = 'dashboard' | 'energy' | 'rules' | 'connectors' | 'crons' | 'users' | 'events';
+type Page = 'dashboard' | 'energy' | 'rules' | 'connectors' | 'device' | 'crons' | 'users' | 'events';
 
 const NAV: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'dashboard', label: 'Panou live' },
@@ -28,6 +29,7 @@ export function App() {
   const [setupNeeded, setSetupNeeded] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [page, setPage] = useState<Page>('dashboard');
+  const [deviceKey, setDeviceKey] = useState<string | null>(null);
   const install = useInstallPrompt();
 
   const refreshAuth = useCallback(async () => {
@@ -67,7 +69,9 @@ export function App() {
               key={n.id}
               onClick={() => setPage(n.id)}
               className={`rounded-lg px-3 py-1.5 text-sm ${
-                page === n.id ? 'bg-accent font-semibold text-black' : 'text-slate-300 hover:bg-panel2'
+                page === n.id || (page === 'device' && n.id === 'connectors')
+                  ? 'bg-accent font-semibold text-black'
+                  : 'text-slate-300 hover:bg-panel2'
               }`}
             >
               {n.label}
@@ -100,7 +104,18 @@ export function App() {
         {page === 'dashboard' && <Dashboard />}
         {page === 'energy' && <Energy />}
         {page === 'rules' && <Rules isAdmin={isAdmin} />}
-        {page === 'connectors' && <Connectors isAdmin={isAdmin} />}
+        {page === 'connectors' && (
+          <Connectors
+            isAdmin={isAdmin}
+            onOpen={(key) => {
+              setDeviceKey(key);
+              setPage('device');
+            }}
+          />
+        )}
+        {page === 'device' && deviceKey && (
+          <DevicePage connectorKey={deviceKey} isAdmin={isAdmin} onBack={() => setPage('connectors')} />
+        )}
         {page === 'events' && <Events />}
         {page === 'crons' && <Crons />}
         {page === 'users' && isAdmin && <Users currentUser={user} />}
