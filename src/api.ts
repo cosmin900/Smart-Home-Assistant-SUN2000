@@ -18,6 +18,7 @@ import { lgWebosConfigSchema } from './connectors/lg-webos.js';
 import { shellyConfigSchema } from './connectors/shelly.js';
 import { truenasConfigSchema } from './connectors/truenas.js';
 import { goveeConfigSchema } from './connectors/govee.js';
+import { xiaomiConfigSchema } from './connectors/xiaomi.js';
 import type { Db } from './db/index.js';
 import {
   connectors as connectorsTable,
@@ -73,6 +74,7 @@ const CONFIG_SCHEMAS: Record<string, z.ZodTypeAny> = {
   'lg-webos': lgWebosConfigSchema,
   truenas: truenasConfigSchema,
   'govee-cloud': goveeConfigSchema,
+  'xiaomi-mqtt': xiaomiConfigSchema,
 };
 
 const usernameSchema = z

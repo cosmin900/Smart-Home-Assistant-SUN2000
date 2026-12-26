@@ -17,6 +17,7 @@ const CONFIG_TEMPLATES: Record<string, Record<string, unknown>> = {
   'lg-webos': { host: '', port: 3000, secure: false, mac: '' },
   truenas: { baseUrl: '', apiKey: '', verifyTls: false },
   'govee-cloud': { apiKey: '', sku: 'H713C', deviceId: '', baseUrl: 'https://openapi.api.govee.com' },
+  'xiaomi-mqtt': { host: '', port: 1883, rooms: {} },
 };
 
 export function Connectors(props: { isAdmin: boolean; onOpen: (key: string) => void }) {
