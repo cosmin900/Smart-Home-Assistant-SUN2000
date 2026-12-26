@@ -16,6 +16,7 @@ const CONFIG_TEMPLATES: Record<string, Record<string, unknown>> = {
   shelly: { host: '', port: 80, channel: 0 },
   'lg-webos': { host: '', port: 3000, secure: false, mac: '' },
   truenas: { baseUrl: '', apiKey: '', verifyTls: false },
+  'govee-cloud': { apiKey: '', sku: 'H713C', deviceId: '' },
 };
 
 export function Connectors(props: { isAdmin: boolean }) {
@@ -113,6 +114,16 @@ export function Connectors(props: { isAdmin: boolean }) {
                           </button>
                           <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'power', false); await load(); }}>
                             Oprește TV
+                          </button>
+                        </>
+                      )}
+                      {c.type === 'govee-cloud' && c.access === 'control' && (
+                        <>
+                          <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'power', true); await load(); }}>
+                            Pornește aeroterma
+                          </button>
+                          <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'power', false); await load(); }}>
+                            Oprește aeroterma
                           </button>
                         </>
                       )}

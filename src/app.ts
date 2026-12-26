@@ -14,6 +14,7 @@ import { HuaweiConnector } from './connectors/huawei.js';
 import { LgWebosConnector } from './connectors/lg-webos.js';
 import { ShellyConnector } from './connectors/shelly.js';
 import { TruenasConnector } from './connectors/truenas.js';
+import { GoveeConnector } from './connectors/govee.js';
 import { metricId } from './connectors/types.js';
 import { openDb, openMemoryDb, type Db } from './db/index.js';
 import type Database from 'better-sqlite3';
@@ -61,6 +62,7 @@ export async function buildHub(opts: BuildOptions = {}): Promise<Hub> {
   manager.registerFactory('shelly', (record) => new ShellyConnector(record));
   manager.registerFactory('lg-webos', (record) => new LgWebosConnector(record));
   manager.registerFactory('truenas', (record) => new TruenasConnector(record));
+  manager.registerFactory('govee-cloud', (record) => new GoveeConnector(record));
 
   const executeAction = async (_rule: RuleRow, action: RuleAction): Promise<string> => {
     switch (action.type) {

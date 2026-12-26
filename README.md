@@ -72,7 +72,7 @@ npm run typecheck
 ## Structură
 
 - `src/modbus/` — client Modbus/TCP propriu + harta de registre Huawei verificată live
-- `src/connectors/` — drivere (huawei, shelly, lg-webos, truenas) + manager (pollere, backoff, sănătate)
+- `src/connectors/` — drivere (huawei, shelly, lg-webos, truenas, govee-cloud) + manager (pollere, backoff, sănătate)
 - `src/rules/` — schema (zod) + motorul de reguli
 - `src/api.ts`, `src/app.ts` — REST + WebSocket + seed + scheduler
 - `web/` — interfața React (build în `dist-web/`, servită de backend)

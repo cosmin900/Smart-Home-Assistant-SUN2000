@@ -17,6 +17,7 @@ import { huaweiConfigSchema } from './connectors/huawei.js';
 import { lgWebosConfigSchema } from './connectors/lg-webos.js';
 import { shellyConfigSchema } from './connectors/shelly.js';
 import { truenasConfigSchema } from './connectors/truenas.js';
+import { goveeConfigSchema } from './connectors/govee.js';
 import type { Db } from './db/index.js';
 import {
   connectors as connectorsTable,
@@ -43,6 +44,7 @@ const CONFIG_SCHEMAS: Record<string, z.ZodTypeAny> = {
   shelly: shellyConfigSchema,
   'lg-webos': lgWebosConfigSchema,
   truenas: truenasConfigSchema,
+  'govee-cloud': goveeConfigSchema,
 };
 
 const usernameSchema = z
