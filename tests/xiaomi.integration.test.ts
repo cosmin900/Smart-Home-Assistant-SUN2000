@@ -206,6 +206,7 @@ describe('xiaomi-mqtt connector against a mock gateway broker', () => {
       sensors: '2',
       'citiri Bluetooth': '2',
       'coduri necunoscute': '9999=abcd',
+      topicuri: 'central/report (2)',
     });
     await conn.stop();
   });

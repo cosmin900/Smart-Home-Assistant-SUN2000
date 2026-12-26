@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { MqttClient } from '../lib/mqtt.js';
 import type { Connector, ConnectorRecord, PollResult, SamplePoint } from './types.js';
@@ -71,6 +72,7 @@ export class XiaomiMqttConnector implements Connector {
   private messages = 0;
   private bleEvents = 0;
   private readonly unknownEvents = new Map<number, string>();
+  private readonly topics = new Map<string, number>();
 
   constructor(record: ConnectorRecord) {
     this.key = record.key;
@@ -101,8 +103,12 @@ export class XiaomiMqttConnector implements Connector {
         port: this.cfg.port,
         username: this.cfg.username,
         password: this.cfg.password,
-        clientId: this.cfg.clientId,
-        topics: ['central/report', 'miio/report', 'openmiio/report'],
+        // A broker drops the older client when two share an id (a second hub
+        // on a PC, for example), so each connection gets its own.
+        clientId: `${this.cfg.clientId}-${randomBytes(3).toString('hex')}`,
+        // Everything: the topic list on the device page shows what the
+        // gateway really publishes when no sensor turns up.
+        topics: ['#'],
         timeoutMs: this.cfg.timeoutMs,
         onMessage: (msg) => this.onMessage(msg.topic, msg.payload),
         onClose: () => {
@@ -125,6 +131,9 @@ export class XiaomiMqttConnector implements Connector {
 
   private onMessage(topic: string, payload: Buffer): void {
     this.messages += 1;
+    if (this.topics.has(topic) || this.topics.size < 200) {
+      this.topics.set(topic, (this.topics.get(topic) ?? 0) + 1);
+    }
     let json: unknown;
     try {
       json = JSON.parse(payload.toString('utf8'));
@@ -137,7 +146,6 @@ export class XiaomiMqttConnector implements Connector {
       if (gw?.firmware) this.gatewayInfo['firmware'] = gw.firmware;
       return;
     }
-    if (topic !== 'central/report' && topic !== 'miio/report') return;
     const msg = json as { method?: string; params?: BleEventParams };
     if (msg.method !== '_async.ble_event' || !msg.params) return;
     const params = msg.params;
@@ -243,6 +251,13 @@ export class XiaomiMqttConnector implements Connector {
       'mesaje de la gateway': String(this.messages),
       'citiri Bluetooth': String(this.bleEvents),
     };
+    if (this.topics.size > 0) {
+      info['topicuri'] = [...this.topics]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([topic, count]) => `${topic} (${count})`)
+        .join(', ');
+    }
     if (this.unknownEvents.size > 0) {
       info['coduri necunoscute'] = [...this.unknownEvents].map(([eid, data]) => `${eid}=${data}`).join(', ');
     }
