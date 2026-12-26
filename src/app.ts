@@ -149,6 +149,10 @@ export async function buildHub(opts: BuildOptions = {}): Promise<Hub> {
   const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist-web');
   if (opts.serveWeb !== false && existsSync(webDir)) {
     await app.register(fastifyStatic, { root: webDir, wildcard: false });
+    // PWA manifest must carry its own content type everywhere.
+    app.get('/manifest.webmanifest', (_req, reply) =>
+      reply.type('application/manifest+json').sendFile('manifest.webmanifest'),
+    );
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api/')) {
         return reply.status(404).send({ error: 'not found' });

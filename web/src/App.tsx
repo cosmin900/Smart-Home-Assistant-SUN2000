@@ -9,6 +9,7 @@ import { Crons } from './pages/Crons.js';
 import { Users } from './pages/Users.js';
 import { Events } from './pages/Events.js';
 import { btnGhostCls } from './ui.js';
+import { InstallBanner, useInstallPrompt } from './InstallPrompt.js';
 
 type Page = 'dashboard' | 'energy' | 'rules' | 'connectors' | 'crons' | 'users' | 'events';
 
@@ -27,6 +28,7 @@ export function App() {
   const [setupNeeded, setSetupNeeded] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [page, setPage] = useState<Page>('dashboard');
+  const install = useInstallPrompt();
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -73,6 +75,11 @@ export function App() {
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-3 text-sm text-slate-400">
+          {!install.standalone && !install.visible && (
+            <button className={btnGhostCls} onClick={install.open}>
+              Instaleaza aplicatia
+            </button>
+          )}
           <span>
             {user.username} <span className="text-slate-600">({user.role})</span>
           </span>
@@ -89,6 +96,7 @@ export function App() {
       </header>
 
       <main className="mt-6">
+        <InstallBanner ctl={install} />
         {page === 'dashboard' && <Dashboard />}
         {page === 'energy' && <Energy />}
         {page === 'rules' && <Rules isAdmin={isAdmin} />}
