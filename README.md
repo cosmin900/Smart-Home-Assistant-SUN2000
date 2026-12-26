@@ -1,0 +1,78 @@
+# Home Hub
+
+Hub de casă construit de la zero (fără Home Assistant, fără HACS):
+date live de la dispozitive, motor de reguli cu acțiuni, utilizatori cu
+login, joburi programate — totul local, într-un singur container.
+
+## Ce știe acum
+
+- **Conector Huawei Modbus** — invertor SUN2000 prin LAN (Modbus/TCP :6607,
+  slave 0, Local O&M activ): producție, consum casă, putere rețea (import/export),
+  surplus solar, producții zilnice/totale, temperatură, status, erori.
+  Citire disciplinată: connect → așteaptă → citește → deconectează
+  (invertorul acceptă o singură sesiune Modbus; ținută deschisă, blochează
+  raportarea FusionSolar).
+- **Conector Shelly** (Gen2 RPC + Gen1 fallback) — citire + control releu,
+  clasa de actuator pentru centrala electrică (prin contactor).
+- **Motor de reguli** — declanșatoare: prag cu histerezis, stare, cron;
+  durată minimă de susținere; condiții (metrici + ferestre orare);
+  acțiuni: log, webhook, comandă conector. Siguranțe: dry-run,
+  cooldown, max/zi, date proaspete obligatorii, jurnal de audit complet.
+- **Acces per conector**: doar citire vs control. Regulile pot comanda
+  doar conectorii cu acces de control (validat la salvare).
+- **Login** cu utilizatori și roluri (admin / viewer), parole argon2id,
+  sesiuni httpOnly, throttling la login.
+- **Date live** prin WebSocket; istoric brut 14 zile + agregate orare 400 zile
+  (joburi cron vizibile în pagina Cron / Tasks).
+- **WebUI** (React): Panou live, Energie (grafice), Reguli (editor complet),
+  Conectori, Evenimente, Cron, Utilizatori.
+
+## Rulare locală (dev)
+
+```bash
+npm install
+npm run fake-inverter   # invertor simulat pe 127.0.0.1:16607 (scenariu de prânz)
+HUAWEI_HOST=127.0.0.1 HUAWEI_PORT=16607 npm run dev
+# WebUI: http://localhost:8787  (primul acces = ecran de setup admin)
+```
+
+## Rulare pe Windows (test cu invertorul real)
+
+```bat
+start.bat    :: pornește hub-ul (fereastră minimizată, log în hub.log)
+```
+sau manual: `npm install` (o singură dată), `npm run build`,
+`cd web && npm install && npm run build`, apoi `node dist/index.js`.
+Deschide http://localhost:8787 — primul acces creează contul de admin.
+
+Oprire: închide procesul node (Task Manager) sau `stop.bat`.
+
+## Producție (TrueNAS)
+
+Dockerfile + docker-compose.yml sunt pregătite: un container,
+`network_mode: host`, volum `/data` pe dataset, variabilele din
+`.env.example`. Pe TrueNAS: Apps → Custom App cu imaginea construită
+din acest repo.
+
+## Configurare (.env)
+
+Vezi `.env.example`. Important: `METER_SIGN` calibrează convenția de semn
+a contorului de rețea (+1 = pozitiv la import). Se verifică ziua, cu
+producție: dacă la export valoarea `grid_power_w` apare pozitivă,
+pune `METER_SIGN=-1` în config-ul conectorului (sau în .env la seed).
+
+## Teste
+
+```bash
+npm test         # 29 teste: registre (date reale capturate), motor reguli,
+                 # conectori contra simulator/mock, API cap-coadă
+npm run typecheck
+```
+
+## Structură
+
+- `src/modbus/` — client Modbus/TCP propriu + harta de registre Huawei verificată live
+- `src/connectors/` — drivere (huawei, shelly, lg-webos, truenas) + manager (pollere, backoff, sănătate)
+- `src/rules/` — schema (zod) + motorul de reguli
+- `src/api.ts`, `src/app.ts` — REST + WebSocket + seed + scheduler
+- `web/` — interfața React (build în `dist-web/`, servită de backend)

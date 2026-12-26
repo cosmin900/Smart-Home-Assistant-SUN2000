@@ -1,0 +1,472 @@
+import type Database from 'better-sqlite3';
+import { count, desc, eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  clearSessionCookie,
+  createSession,
+  destroySession,
+  requireAdmin,
+  requireAuth,
+  setSessionCookie,
+  SESSION_COOKIE,
+} from './auth.js';
+import type { ConnectorManager } from './connectors/manager.js';
+import { rowToRecord } from './connectors/manager.js';
+import { huaweiConfigSchema } from './connectors/huawei.js';
+import { lgWebosConfigSchema } from './connectors/lg-webos.js';
+import { shellyConfigSchema } from './connectors/shelly.js';
+import { truenasConfigSchema } from './connectors/truenas.js';
+import type { Db } from './db/index.js';
+import {
+  connectors as connectorsTable,
+  ruleEvents,
+  rules as rulesTable,
+  users,
+} from './db/schema.js';
+import type { Scheduler } from './scheduler.js';
+import { hashPassword, verifyPassword } from './lib/password.js';
+import { ruleDefinitionSchema, type RuleDefinition } from './rules/schema.js';
+import type { WsHub } from './ws.js';
+
+export interface ApiDeps {
+  db: Db;
+  raw: Database.Database;
+  manager: ConnectorManager;
+  scheduler: Scheduler;
+  wsHub: WsHub;
+  startedAt: number;
+}
+
+const CONFIG_SCHEMAS: Record<string, z.ZodTypeAny> = {
+  'huawei-modbus': huaweiConfigSchema,
+  shelly: shellyConfigSchema,
+  'lg-webos': lgWebosConfigSchema,
+  truenas: truenasConfigSchema,
+};
+
+const usernameSchema = z
+  .string()
+  .regex(/^[a-z0-9_.-]{3,32}$/i, 'username: 3-32 chars, letters/digits/_.-');
+const passwordSchema = z.string().min(8, 'password: at least 8 chars');
+
+// Simple in-memory login throttle: 10 failures / 5 min / IP.
+const loginFailures = new Map<string, { count: number; windowStart: number }>();
+function loginThrottled(ip: string): boolean {
+  const rec = loginFailures.get(ip);
+  if (!rec) return false;
+  if (Date.now() - rec.windowStart > 5 * 60 * 1000) {
+    loginFailures.delete(ip);
+    return false;
+  }
+  return rec.count >= 10;
+}
+function noteLoginFailure(ip: string): void {
+  const rec = loginFailures.get(ip);
+  if (!rec || Date.now() - rec.windowStart > 5 * 60 * 1000) {
+    loginFailures.set(ip, { count: 1, windowStart: Date.now() });
+  } else {
+    rec.count += 1;
+  }
+}
+
+function parseDefinition(raw: string): RuleDefinition | null {
+  try {
+    return ruleDefinitionSchema.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
+  const { db, manager, scheduler, wsHub } = deps;
+
+  // ---------------- auth ----------------
+  app.get('/api/auth/state', async (req) => {
+    const [{ value: userCount }] = await db.select({ value: count() }).from(users);
+    return {
+      setupNeeded: userCount === 0,
+      user: req.user ?? null,
+    };
+  });
+
+  app.post('/api/auth/setup', async (req, reply) => {
+    const [{ value: userCount }] = await db.select({ value: count() }).from(users);
+    if (userCount > 0) return reply.status(409).send({ error: 'setup already done' });
+    const body = z.object({ username: usernameSchema, password: passwordSchema }).parse(req.body);
+    const passwordHash = await hashPassword(body.password);
+    const [user] = await db
+      .insert(users)
+      .values({ username: body.username, passwordHash, role: 'admin', createdAt: Date.now() })
+      .returning();
+    const token = await createSession(db, user.id);
+    setSessionCookie(reply, token);
+    return { user: { id: user.id, username: user.username, role: 'admin' } };
+  });
+
+  app.post('/api/auth/login', async (req, reply) => {
+    if (loginThrottled(req.ip)) {
+      return reply.status(429).send({ error: 'too many failed logins, try again later' });
+    }
+    const body = z.object({ username: z.string(), password: z.string() }).parse(req.body);
+    const rows = await db.select().from(users).where(eq(users.username, body.username)).limit(1);
+    const user = rows[0];
+    if (!user || !(await verifyPassword(user.passwordHash, body.password))) {
+      noteLoginFailure(req.ip);
+      return reply.status(401).send({ error: 'invalid credentials' });
+    }
+    const token = await createSession(db, user.id);
+    setSessionCookie(reply, token);
+    return { user: { id: user.id, username: user.username, role: user.role } };
+  });
+
+  app.post('/api/auth/logout', { preHandler: requireAuth }, async (req, reply) => {
+    const token = (req.cookies as Record<string, string | undefined>)[SESSION_COOKIE];
+    if (token) await destroySession(db, token);
+    clearSessionCookie(reply);
+    return { ok: true };
+  });
+
+  // ---------------- users (admin) ----------------
+  app.get('/api/users', { preHandler: requireAdmin }, async () => {
+    const rows = await db
+      .select({ id: users.id, username: users.username, role: users.role, createdAt: users.createdAt })
+      .from(users);
+    return { users: rows };
+  });
+
+  app.post('/api/users', { preHandler: requireAdmin }, async (req, reply) => {
+    const body = z
+      .object({
+        username: usernameSchema,
+        password: passwordSchema,
+        role: z.enum(['admin', 'viewer']).default('viewer'),
+      })
+      .parse(req.body);
+    const existing = await db.select().from(users).where(eq(users.username, body.username)).limit(1);
+    if (existing.length > 0) return reply.status(409).send({ error: 'username taken' });
+    const passwordHash = await hashPassword(body.password);
+    const [user] = await db
+      .insert(users)
+      .values({ username: body.username, passwordHash, role: body.role, createdAt: Date.now() })
+      .returning();
+    return { user: { id: user.id, username: user.username, role: user.role } };
+  });
+
+  app.delete('/api/users/:id', { preHandler: requireAdmin }, async (req, reply) => {
+    const id = Number((req.params as { id: string }).id);
+    if (req.user && req.user.id === id) {
+      return reply.status(400).send({ error: 'cannot delete your own account' });
+    }
+    await db.delete(users).where(eq(users.id, id));
+    return { ok: true };
+  });
+
+  // ---------------- status ----------------
+  app.get('/api/status', { preHandler: requireAuth }, async () => {
+    return {
+      now: Date.now(),
+      startedAt: deps.startedAt,
+      uptimeS: Math.round((Date.now() - deps.startedAt) / 1000),
+      wsClients: wsHub.size,
+      connectors: manager.listHealth(),
+      latest: manager.getLatest(),
+    };
+  });
+
+  // ---------------- connectors ----------------
+  app.get('/api/connectors', { preHandler: requireAuth }, async () => {
+    const rows = await db.select().from(connectorsTable);
+    return {
+      connectors: rows.map((row) => ({
+        ...rowToRecord(row),
+        health: manager.getHealth(row.key),
+      })),
+      types: Object.keys(CONFIG_SCHEMAS),
+    };
+  });
+
+  const connectorCreateSchema = z.object({
+    key: z.string().regex(/^[a-z0-9_-]{2,40}$/i),
+    type: z.string().min(1),
+    name: z.string().min(1).max(80),
+    config: z.record(z.unknown()).default({}),
+    intervalS: z.number().int().min(5).max(3600).default(30),
+    access: z.enum(['read', 'control']).default('read'),
+    enabled: z.boolean().default(true),
+  });
+
+  function validateConnectorConfig(type: string, cfg: Record<string, unknown>): Record<string, unknown> {
+    const schema = CONFIG_SCHEMAS[type];
+    if (!schema) throw new Error(`unknown connector type '${type}'`);
+    return schema.parse(cfg) as Record<string, unknown>;
+  }
+
+  app.post('/api/connectors', { preHandler: requireAdmin }, async (req, reply) => {
+    const body = connectorCreateSchema.parse(req.body);
+    let validated: Record<string, unknown>;
+    try {
+      validated = validateConnectorConfig(body.type, body.config);
+    } catch (err) {
+      return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+    const existing = await db
+      .select()
+      .from(connectorsTable)
+      .where(eq(connectorsTable.key, body.key))
+      .limit(1);
+    if (existing.length > 0) return reply.status(409).send({ error: 'connector key taken' });
+    await db.insert(connectorsTable).values({
+      key: body.key,
+      type: body.type,
+      name: body.name,
+      config: JSON.stringify(validated),
+      intervalS: body.intervalS,
+      access: body.access,
+      enabled: body.enabled ? 1 : 0,
+      createdAt: Date.now(),
+    });
+    await manager.reloadConnector(body.key);
+    return { ok: true };
+  });
+
+  app.patch('/api/connectors/:key', { preHandler: requireAdmin }, async (req, reply) => {
+    const key = (req.params as { key: string }).key;
+    const rows = await db.select().from(connectorsTable).where(eq(connectorsTable.key, key)).limit(1);
+    if (rows.length === 0) return reply.status(404).send({ error: 'connector not found' });
+    const current = rowToRecord(rows[0]);
+    const body = z
+      .object({
+        name: z.string().min(1).max(80).optional(),
+        config: z.record(z.unknown()).optional(),
+        intervalS: z.number().int().min(5).max(3600).optional(),
+        access: z.enum(['read', 'control']).optional(),
+        enabled: z.boolean().optional(),
+      })
+      .parse(req.body);
+    let cfg = current.config;
+    if (body.config) {
+      try {
+        cfg = validateConnectorConfig(current.type, { ...current.config, ...body.config });
+      } catch (err) {
+        return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    await db
+      .update(connectorsTable)
+      .set({
+        name: body.name ?? current.name,
+        config: JSON.stringify(cfg),
+        intervalS: body.intervalS ?? current.intervalS,
+        access: body.access ?? current.access,
+        enabled: body.enabled === undefined ? (current.enabled ? 1 : 0) : body.enabled ? 1 : 0,
+      })
+      .where(eq(connectorsTable.key, key));
+    await manager.reloadConnector(key);
+    return { ok: true };
+  });
+
+  app.delete('/api/connectors/:key', { preHandler: requireAdmin }, async (req) => {
+    const key = (req.params as { key: string }).key;
+    await db.delete(connectorsTable).where(eq(connectorsTable.key, key));
+    await manager.reloadConnector(key);
+    return { ok: true };
+  });
+
+  app.post('/api/connectors/:key/poll', { preHandler: requireAdmin }, async (req, reply) => {
+    const key = (req.params as { key: string }).key;
+    try {
+      await manager.pollNow(key);
+      return { ok: true, health: manager.getHealth(key) };
+    } catch (err) {
+      return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/connectors/:key/act', { preHandler: requireAdmin }, async (req, reply) => {
+    const key = (req.params as { key: string }).key;
+    const body = z
+      .object({ output: z.string().min(1), value: z.union([z.boolean(), z.number(), z.string()]) })
+      .parse(req.body);
+    try {
+      await manager.act(key, body.output, body.value);
+      return { ok: true };
+    } catch (err) {
+      return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // ---------------- samples ----------------
+  app.get('/api/samples/latest', { preHandler: requireAuth }, async () => {
+    return { latest: manager.getLatest() };
+  });
+
+  app.get('/api/samples/history', { preHandler: requireAuth }, async (req, reply) => {
+    const q = z
+      .object({
+        metric: z.string().min(3),
+        from: z.coerce.number().int().optional(),
+        to: z.coerce.number().int().optional(),
+        resolution: z.enum(['raw', 'hour']).default('raw'),
+      })
+      .parse(req.query);
+    const dot = q.metric.indexOf('.');
+    if (dot < 1) return reply.status(400).send({ error: 'metric must be connector.metric' });
+    const connectorKey = q.metric.slice(0, dot);
+    const metric = q.metric.slice(dot + 1);
+    const to = q.to ?? Date.now();
+    const from = q.from ?? to - 24 * 3600 * 1000;
+    const { raw } = deps;
+    if (q.resolution === 'hour') {
+      const rows = raw
+        .prepare(
+          'SELECT hour_ts AS ts, avg AS value FROM samples_hourly WHERE connector_key = ? AND metric = ? AND hour_ts >= ? AND hour_ts <= ? ORDER BY hour_ts',
+        )
+        .all(connectorKey, metric, from, to) as { ts: number; value: number }[];
+      return { metric: q.metric, resolution: 'hour', points: rows };
+    }
+    const rows = raw
+      .prepare(
+        'SELECT ts, value FROM samples WHERE connector_key = ? AND metric = ? AND ts >= ? AND ts <= ? ORDER BY ts LIMIT 20000',
+      )
+      .all(connectorKey, metric, from, to) as { ts: number; value: number }[];
+    return { metric: q.metric, resolution: 'raw', points: rows };
+  });
+
+  // ---------------- rules ----------------
+  async function validateRuleTargets(definition: RuleDefinition): Promise<string | null> {
+    for (const action of definition.actions) {
+      if (action.type !== 'connector.set') continue;
+      const rows = await db
+        .select()
+        .from(connectorsTable)
+        .where(eq(connectorsTable.key, action.connector))
+        .limit(1);
+      if (rows.length === 0) return `connector '${action.connector}' does not exist`;
+      if (rows[0].access !== 'control') {
+        return `connector '${action.connector}' is read-only; rules cannot control it`;
+      }
+    }
+    return null;
+  }
+
+  app.get('/api/rules', { preHandler: requireAuth }, async () => {
+    const rows = await db.select().from(rulesTable);
+    return {
+      rules: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        enabled: r.enabled === 1,
+        dryRun: r.dryRun === 1,
+        definition: parseDefinition(r.definition),
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })),
+    };
+  });
+
+  const ruleWriteSchema = z.object({
+    name: z.string().min(1).max(120),
+    enabled: z.boolean().default(true),
+    dryRun: z.boolean().default(true),
+    definition: ruleDefinitionSchema,
+  });
+
+  app.post('/api/rules', { preHandler: requireAdmin }, async (req, reply) => {
+    const body = ruleWriteSchema.parse(req.body);
+    const targetError = await validateRuleTargets(body.definition);
+    if (targetError) return reply.status(400).send({ error: targetError });
+    const now = Date.now();
+    const [row] = await db
+      .insert(rulesTable)
+      .values({
+        name: body.name,
+        enabled: body.enabled ? 1 : 0,
+        dryRun: body.dryRun ? 1 : 0,
+        definition: JSON.stringify(body.definition),
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    return { rule: { id: row.id } };
+  });
+
+  app.patch('/api/rules/:id', { preHandler: requireAdmin }, async (req, reply) => {
+    const id = Number((req.params as { id: string }).id);
+    const rows = await db.select().from(rulesTable).where(eq(rulesTable.id, id)).limit(1);
+    if (rows.length === 0) return reply.status(404).send({ error: 'rule not found' });
+    const body = ruleWriteSchema.partial().parse(req.body);
+    if (body.definition) {
+      const targetError = await validateRuleTargets(body.definition);
+      if (targetError) return reply.status(400).send({ error: targetError });
+    }
+    const current = rows[0];
+    await db
+      .update(rulesTable)
+      .set({
+        name: body.name ?? current.name,
+        enabled: body.enabled === undefined ? current.enabled : body.enabled ? 1 : 0,
+        dryRun: body.dryRun === undefined ? current.dryRun : body.dryRun ? 1 : 0,
+        definition: body.definition ? JSON.stringify(body.definition) : current.definition,
+        updatedAt: Date.now(),
+      })
+      .where(eq(rulesTable.id, id));
+    return { ok: true };
+  });
+
+  app.delete('/api/rules/:id', { preHandler: requireAdmin }, async (req) => {
+    const id = Number((req.params as { id: string }).id);
+    await db.delete(rulesTable).where(eq(rulesTable.id, id));
+    return { ok: true };
+  });
+
+  app.get('/api/rules/events', { preHandler: requireAuth }, async (req) => {
+    const q = z
+      .object({
+        ruleId: z.coerce.number().int().optional(),
+        limit: z.coerce.number().int().min(1).max(500).default(100),
+      })
+      .parse(req.query);
+    const base = db.select().from(ruleEvents);
+    const rows = q.ruleId
+      ? await base.where(eq(ruleEvents.ruleId, q.ruleId)).orderBy(desc(ruleEvents.ts)).limit(q.limit)
+      : await base.orderBy(desc(ruleEvents.ts)).limit(q.limit);
+    return {
+      events: rows.map((r) => ({
+        id: r.id,
+        ruleId: r.ruleId,
+        ts: r.ts,
+        kind: r.kind,
+        detail: JSON.parse(r.detail) as unknown,
+      })),
+    };
+  });
+
+  // ---------------- crons ----------------
+  app.get('/api/crons', { preHandler: requireAuth }, async () => {
+    const rows = await db.select().from(connectorsTable);
+    const polls = rows
+      .filter((r) => r.enabled === 1)
+      .map((r) => ({
+        name: `poll:${r.key}`,
+        expr: `every ${r.intervalS}s`,
+        description: `Poll connector ${r.name} (${r.type})`,
+        nextRun: null,
+      }));
+    return {
+      jobs: [
+        { name: 'rules-tick', expr: 'every 1s', description: 'Rules engine evaluation tick', nextRun: null },
+        ...polls,
+        ...scheduler.list(),
+      ],
+    };
+  });
+
+  // ---------------- websocket ----------------
+  app.get('/api/ws', { websocket: true, preHandler: requireAuth }, (socket) => {
+    wsHub.add(socket);
+    socket.send(
+      JSON.stringify({ type: 'hello', latest: manager.getLatest(), connectors: manager.listHealth() }),
+    );
+  });
+}
