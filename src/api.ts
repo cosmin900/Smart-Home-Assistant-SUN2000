@@ -18,7 +18,8 @@ import { lgWebosConfigSchema } from './connectors/lg-webos.js';
 import { shellyConfigSchema } from './connectors/shelly.js';
 import { truenasConfigSchema } from './connectors/truenas.js';
 import { goveeConfigSchema } from './connectors/govee.js';
-import { xiaomiConfigSchema } from './connectors/xiaomi.js';
+import { slugify, xiaomiConfigSchema, XiaomiMqttConnector } from './connectors/xiaomi.js';
+import { CONNECTOR_OUTPUTS } from './connectors/capabilities.js';
 import type { Db } from './db/index.js';
 import {
   connectors as connectorsTable,
@@ -31,6 +32,7 @@ import type { Scheduler } from './scheduler.js';
 import { hashPassword, verifyPassword } from './lib/password.js';
 import { ruleDefinitionSchema, type RuleDefinition } from './rules/schema.js';
 import type { WsHub } from './ws.js';
+import { queryHistory } from './history.js';
 
 export interface ApiDeps {
   db: Db;
@@ -43,7 +45,7 @@ export interface ApiDeps {
 
 /**
  * Deep-walk a parsed rule definition and replace connector references
- * (`connector` / `connectorKey` fields) from oldKey to newKey.
+ * (`connector` / `connectorKey` fields and `key.metric` ids) from oldKey to newKey.
  * Returns the rewritten definition, or null when nothing referenced oldKey.
  */
 export function replaceConnectorKey(node: unknown, oldKey: string, newKey: string): unknown | null {
@@ -56,6 +58,13 @@ export function replaceConnectorKey(node: unknown, oldKey: string, newKey: strin
         if ((k === 'connector' || k === 'connectorKey') && v === oldKey) {
           out[k] = newKey;
           changed = true;
+        } else if (
+          (k === 'metric' || k === 'valueMetric') &&
+          typeof v === 'string' &&
+          v.startsWith(`${oldKey}.`)
+        ) {
+          out[k] = `${newKey}${v.slice(oldKey.length)}`;
+          changed = true;
         } else {
           out[k] = walk(v);
         }
@@ -63,6 +72,26 @@ export function replaceConnectorKey(node: unknown, oldKey: string, newKey: strin
       return out;
     }
     return n;
+  };
+  const result = walk(node);
+  return changed ? result : null;
+}
+
+/** Replace one metric id in a rule definition; null when it was not used. */
+function renameMetric(node: unknown, from: string, to: string): unknown | null {
+  let changed = false;
+  const walk = (n: unknown): unknown => {
+    if (Array.isArray(n)) return n.map(walk);
+    if (n === null || typeof n !== 'object') return n;
+    return Object.fromEntries(
+      Object.entries(n).map(([k, v]) => {
+        if ((k === 'metric' || k === 'valueMetric') && v === from) {
+          changed = true;
+          return [k, to];
+        }
+        return [k, walk(v)];
+      }),
+    );
   };
   const result = walk(node);
   return changed ? result : null;
@@ -207,13 +236,20 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   });
 
   // ---------------- connectors ----------------
-  app.get('/api/connectors', { preHandler: requireAuth }, async () => {
+  app.get('/api/connectors', { preHandler: requireAuth }, async (req) => {
     const rows = await db.select().from(connectorsTable);
+    const isAdmin = req.user?.role === 'admin';
     return {
-      connectors: rows.map((row) => ({
-        ...rowToRecord(row),
-        health: manager.getHealth(row.key),
-      })),
+      connectors: rows.map((row) => {
+        const record = rowToRecord(row);
+        return {
+          ...record,
+          // Configs hold API keys and passwords: admins only.
+          config: isAdmin ? record.config : {},
+          health: manager.getHealth(row.key),
+          outputs: CONNECTOR_OUTPUTS[record.type] ?? [],
+        };
+      }),
       types: Object.keys(CONFIG_SCHEMAS),
     };
   });
@@ -344,15 +380,64 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       }
     });
     applyUpdate();
-    if (newKey !== key) await manager.reloadConnector(key);
+    if (newKey !== key) {
+      manager.forgetLatest(key);
+      await manager.reloadConnector(key);
+    }
     await manager.reloadConnector(newKey);
     return { ok: true, key: newKey };
+  });
+
+  // Name a temperature sensor: its history and rules follow the new name.
+  app.post('/api/connectors/:key/sensor-name', { preHandler: requireAdmin }, async (req, reply) => {
+    const key = (req.params as { key: string }).key;
+    const body = z
+      .object({ sensor: z.string().min(1).max(80), name: z.string().min(1).max(40) })
+      .parse(req.body);
+    const driver = manager.getInstance(key);
+    if (!(driver instanceof XiaomiMqttConnector)) {
+      return reply.status(400).send({ error: 'connector has no nameable sensors' });
+    }
+    const slug = slugify(body.name);
+    if (!slug) return reply.status(400).send({ error: 'name needs letters or digits' });
+    if (slug === body.sensor) return { ok: true, sensor: slug };
+    const ids = (s: string) => [`temp_${s}_c`, `humidity_${s}_pct`, `battery_${s}_pct`];
+    const taken = ids(slug).some((m) => manager.getLatestValue(`${key}.${m}`));
+    if (taken) return reply.status(409).send({ error: 'another sensor already has this name' });
+    const rooms = driver.renameSensor(body.sensor, body.name);
+    if (!rooms) return reply.status(404).send({ error: 'sensor not found' });
+
+    const rows = await db.select().from(connectorsTable).where(eq(connectorsTable.key, key)).limit(1);
+    const cfg = { ...rowToRecord(rows[0]).config, rooms };
+    const renamed = ids(body.sensor).map((from, i) => ({ from, to: ids(slug)[i] }));
+    raw.transaction(() => {
+      raw.prepare('UPDATE connectors SET config = ? WHERE key = ?').run(JSON.stringify(cfg), key);
+      for (const { from, to } of renamed) {
+        for (const table of ['samples', 'samples_hourly']) {
+          raw
+            .prepare(`UPDATE OR REPLACE ${table} SET metric = ? WHERE connector_key = ? AND metric = ?`)
+            .run(to, key, from);
+        }
+        const ruleRows = raw.prepare('SELECT id, definition FROM rules').all() as {
+          id: number;
+          definition: string;
+        }[];
+        for (const r of ruleRows) {
+          const next = renameMetric(JSON.parse(r.definition), `${key}.${from}`, `${key}.${to}`);
+          if (next) raw.prepare('UPDATE rules SET definition = ? WHERE id = ?').run(JSON.stringify(next), r.id);
+        }
+      }
+    })();
+    manager.setRunningConfig(key, cfg);
+    for (const { from, to } of renamed) manager.renameLatest(`${key}.${from}`, `${key}.${to}`);
+    return { ok: true, sensor: slug };
   });
 
   app.delete('/api/connectors/:key', { preHandler: requireAdmin }, async (req) => {
     const key = (req.params as { key: string }).key;
     await db.delete(connectorsTable).where(eq(connectorsTable.key, key));
     await manager.reloadConnector(key);
+    manager.forgetLatest(key);
     return { ok: true };
   });
 
@@ -390,35 +475,39 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         metric: z.string().min(3),
         from: z.coerce.number().int().optional(),
         to: z.coerce.number().int().optional(),
-        resolution: z.enum(['raw', 'hour']).default('raw'),
+        resolution: z.enum(['raw', 'hour', 'auto']).default('raw'),
+        /** Target number of points for resolution=auto. */
+        points: z.coerce.number().int().min(10).max(2000).default(400),
       })
       .parse(req.query);
     const dot = q.metric.indexOf('.');
     if (dot < 1) return reply.status(400).send({ error: 'metric must be connector.metric' });
-    const connectorKey = q.metric.slice(0, dot);
-    const metric = q.metric.slice(dot + 1);
     const to = q.to ?? Date.now();
     const from = q.from ?? to - 24 * 3600 * 1000;
-    const { raw } = deps;
-    if (q.resolution === 'hour') {
-      const rows = raw
-        .prepare(
-          'SELECT hour_ts AS ts, avg AS value FROM samples_hourly WHERE connector_key = ? AND metric = ? AND hour_ts >= ? AND hour_ts <= ? ORDER BY hour_ts',
-        )
-        .all(connectorKey, metric, from, to) as { ts: number; value: number }[];
-      return { metric: q.metric, resolution: 'hour', points: rows };
-    }
+    return {
+      metric: q.metric,
+      resolution: q.resolution,
+      ...queryHistory(raw, q.metric.slice(0, dot), q.metric.slice(dot + 1), from, to, q.resolution, q.points),
+    };
+  });
+
+  app.get('/api/samples/metrics', { preHandler: requireAuth }, async () => {
     const rows = raw
       .prepare(
-        'SELECT ts, value FROM samples WHERE connector_key = ? AND metric = ? AND ts >= ? AND ts <= ? ORDER BY ts LIMIT 20000',
+        `SELECT connector_key || '.' || metric AS id FROM samples GROUP BY connector_key, metric
+         UNION SELECT connector_key || '.' || metric FROM samples_hourly GROUP BY connector_key, metric
+         ORDER BY id`,
       )
-      .all(connectorKey, metric, from, to) as { ts: number; value: number }[];
-    return { metric: q.metric, resolution: 'raw', points: rows };
+      .all() as { id: string }[];
+    return { metrics: rows.map((r) => r.id) };
   });
 
   // ---------------- rules ----------------
   async function validateRuleTargets(definition: RuleDefinition): Promise<string | null> {
-    for (const action of definition.actions) {
+    if (definition.trigger.kind === 'cron' && definition.elseActions.length > 0) {
+      return 'a cron rule has no "off" moment; use a time window condition instead';
+    }
+    for (const action of [...definition.actions, ...definition.elseActions]) {
       if (action.type !== 'connector.set') continue;
       const rows = await db
         .select()

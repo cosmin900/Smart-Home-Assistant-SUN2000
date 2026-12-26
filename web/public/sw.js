@@ -1,6 +1,6 @@
 // Home Hub service worker: app-shell caching only.
 // API calls and the WebSocket are NEVER cached (live data + auth).
-const CACHE = 'home-hub-shell-v1';
+const CACHE = 'home-hub-shell-v2';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {

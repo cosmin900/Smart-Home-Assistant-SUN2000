@@ -35,7 +35,7 @@ function round1(v: number): number {
   return Math.round(v * 10) / 10;
 }
 
-function slugify(name: string): string {
+export function slugify(name: string): string {
   return name
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
@@ -57,7 +57,7 @@ function slugify(name: string): string {
 export class XiaomiMqttConnector implements Connector {
   readonly key: string;
   readonly type = 'xiaomi-mqtt';
-  private readonly cfg: XiaomiConfig;
+  private cfg: XiaomiConfig;
   private client: MqttClient | null = null;
   private connecting: Promise<void> | null = null;
   private readonly sensors = new Map<string, SensorState>();
@@ -165,6 +165,21 @@ export class XiaomiMqttConnector implements Connector {
       state.ts = Date.now();
       this.sensors.set(mac, state);
     }
+  }
+
+  /**
+   * Name the sensor currently reported as `<slug>` without reconnecting, so
+   * its last readings survive. Returns the new rooms map, or null if unknown.
+   */
+  renameSensor(slug: string, name: string): Record<string, string> | null {
+    const mac = [...this.sensors.keys()].find((m) => this.roomSlug(m) === slug);
+    const key =
+      Object.keys(this.cfg.rooms).find((k) => slugify(this.cfg.rooms[k]) === slug) ??
+      mac ??
+      (/^mac_[0-9a-f]{12}$/.test(slug) ? slug.slice(4).match(/../g)!.join(':') : undefined);
+    if (!key) return null;
+    this.cfg = { ...this.cfg, rooms: { ...this.cfg.rooms, [key]: name } };
+    return this.cfg.rooms;
   }
 
   private roomSlug(mac: string): string {

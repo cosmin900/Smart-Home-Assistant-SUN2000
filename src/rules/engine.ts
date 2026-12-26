@@ -1,7 +1,10 @@
 import { Cron } from 'croner';
 import {
   compare,
+  ruleMetrics,
   type CompareOp,
+  type Condition,
+  type Match,
   type RuleAction,
   type RuleDefinition,
 } from './schema.js';
@@ -23,7 +26,7 @@ export interface RuleRow {
 export interface EngineEvent {
   ruleId: number;
   ruleName: string;
-  kind: 'fired' | 'action_ok' | 'action_error' | 'skipped';
+  kind: 'fired' | 'released' | 'action_ok' | 'action_error' | 'skipped';
   detail: Record<string, unknown>;
 }
 
@@ -45,7 +48,23 @@ interface RuleState {
   lastSkipReason: string | null;
   cron: Cron | null;
   cronLastCheck: number;
+  /** Fired and not yet released; only meaningful for rules with elseActions. */
+  on: boolean;
+  /** Since when an `on` rule has been false. */
+  releaseSince: number | null;
+  /** Since when some data the rule needs has been missing or stale. */
+  dataLostSince: number | null;
+  /** Failed "off" actions, retried until they succeed. */
+  retry: RuleAction[];
+  retryAt: number;
+  /** Hysteresis state per condition, keyed by its position in the rule. */
+  bands: Map<string, boolean>;
+  dryRun: boolean;
 }
+
+const RETRY_MS = 60_000;
+/** Grace before releaseOnStale acts, so a restart or a hiccup switches nothing. */
+export const DATA_LOST_GRACE_MS = 120_000;
 
 /**
  * Rules engine. Evaluated on every new sample batch and on a 1 s tick
@@ -57,6 +76,8 @@ interface RuleState {
  * - Stale metrics (older than requireFreshS) skip the rule entirely:
  *   automations never act on old data.
  * - dry-run rules produce `fired` events but their actions are only logged.
+ * - A rule with elseActions also runs them once it stops being true for
+ *   `offForS` ("released"); a failed connector command is retried every minute.
  */
 export class RulesEngine {
   private readonly states = new Map<number, RuleState>();
@@ -88,10 +109,39 @@ export class RulesEngine {
         lastSkipReason: null,
         cron: null,
         cronLastCheck: now,
+        on: false,
+        releaseSince: null,
+        dataLostSince: null,
+        retry: [],
+        retryAt: 0,
+        bands: new Map(),
+        dryRun: rule.dryRun,
       };
       this.states.set(rule.id, st);
     }
+    // Leaving dry-run: what was only simulated must now really happen.
+    if (st.dryRun !== rule.dryRun) {
+      if (!rule.dryRun) {
+        st.on = false;
+        st.latched = false;
+        st.holdingSince = null;
+      }
+      st.releaseSince = null;
+      st.retry = [];
+      st.dryRun = rule.dryRun;
+    }
     return st;
+  }
+
+  /**
+   * After a restart: remember that this rule had fired and not yet released,
+   * so its elseActions still run when it turns false.
+   */
+  restoreOn(rule: RuleRow, firedAt: number): void {
+    const st = this.stateFor(rule, Date.now());
+    st.on = true;
+    st.latched = true;
+    st.lastFiredAt = firedAt;
   }
 
   /** Forget runtime state for rules that no longer exist / were edited. */
@@ -141,23 +191,33 @@ export class RulesEngine {
         events.push({ ruleId: rule.id, ruleName: rule.name, kind: 'skipped', detail: { reason, ...extra } });
       }
       st.holdingSince = null;
+      st.releaseSince = null;
       return events;
     };
 
-    // --- freshness guard -------------------------------------------------
-    const usedMetrics = new Set<string>();
-    if (def.trigger.kind !== 'cron') usedMetrics.add(def.trigger.metric);
-    for (const c of def.conditions) if (c.kind === 'metric') usedMetrics.add(c.metric);
-    if (def.requireFreshS > 0) {
-      for (const id of usedMetrics) {
-        const mv = snapshot.get(id);
-        if (!mv) return skip('no_data', { metric: id });
-        if (now - mv.ts > def.requireFreshS * 1000) {
-          return skip('stale_data', { metric: id, ageS: Math.round((now - mv.ts) / 1000) });
-        }
+    // --- data guard -------------------------------------------------------
+    let problem: { reason: string; extra: Record<string, unknown> } | null = null;
+    for (const id of ruleMetrics(def)) {
+      const mv = snapshot.get(id);
+      if (!mv) problem = { reason: 'no_data', extra: { metric: id } };
+      else if (def.requireFreshS > 0 && now - mv.ts > def.requireFreshS * 1000) {
+        problem = { reason: 'stale_data', extra: { metric: id, ageS: Math.round((now - mv.ts) / 1000) } };
       }
+      if (problem) break;
     }
-    st.lastSkipReason = null;
+    if (problem) {
+      skip(problem.reason, problem.extra);
+      st.dataLostSince ??= now;
+      if (def.releaseOnStale && now - st.dataLostSince >= DATA_LOST_GRACE_MS) {
+        await this.release(rule, st, now, events, true);
+      }
+      return events;
+    }
+    st.dataLostSince = null;
+    // Forget data problems only; cooldown / daily-cap skips stay reported once.
+    if (st.lastSkipReason === 'no_data' || st.lastSkipReason === 'stale_data') {
+      st.lastSkipReason = null;
+    }
 
     // --- trigger ----------------------------------------------------------
     let triggerActive = false;
@@ -172,6 +232,8 @@ export class RulesEngine {
       if (!mv) return skip('no_data', { metric: t.metric });
       triggerActive = mv.value === t.equals;
       st.bandActive = triggerActive;
+    } else if (t.kind === 'logic') {
+      triggerActive = this.groupPasses(st, t.match, t.items, snapshot, now, 't');
     } else {
       // cron
       if (!st.cron || st.cron.getPattern() !== t.expr) {
@@ -184,17 +246,25 @@ export class RulesEngine {
       triggerActive = cronFired;
     }
 
-    // The latch resets whenever the trigger leaves its band.
-    if (t.kind !== 'cron' && !triggerActive) st.latched = false;
+    const hasElse = t.kind !== 'cron' && (def.elseActions?.length ?? 0) > 0;
+
+    // Without elseActions the latch resets whenever the trigger leaves its band.
+    if (t.kind !== 'cron' && !hasElse && !triggerActive) st.latched = false;
 
     // --- conditions -------------------------------------------------------
-    const conditionsPass = def.conditions.every((c) => this.conditionPasses(c, snapshot, now));
+    // Evaluate every condition (no short-circuit) so hysteresis stays current.
+    const results = def.conditions.map((c, i) => this.conditionPasses(st, c, snapshot, now, `c${i}`));
+    const conditionsPass = results.every(Boolean);
     const holding = (t.kind === 'cron' ? cronFired : triggerActive) && conditionsPass;
 
     if (!holding) {
       st.holdingSince = null;
+      st.lastSkipReason = null;
+      if (hasElse) await this.release(rule, st, now, events);
       return events;
     }
+    st.releaseSince = null;
+    st.retry = [];
 
     // --- duration ---------------------------------------------------------
     const forS = t.kind === 'cron' ? 0 : t.forS;
@@ -215,7 +285,9 @@ export class RulesEngine {
     // --- fire ----------------------------------------------------------------
     st.lastFiredAt = now;
     st.firesToday += 1;
+    st.lastSkipReason = null;
     if (t.kind !== 'cron') st.latched = true;
+    if (hasElse) st.on = true;
     st.holdingSince = null;
     events.push({
       ruleId: rule.id,
@@ -223,7 +295,51 @@ export class RulesEngine {
       kind: 'fired',
       detail: { dryRun: rule.dryRun, trigger: def.trigger },
     });
-    for (const action of def.actions) {
+    await this.runActions(rule, def.actions, events);
+    return events;
+  }
+
+  private async release(
+    rule: RuleRow,
+    st: RuleState,
+    now: number,
+    events: EngineEvent[],
+    dataLost = false,
+  ): Promise<void> {
+    if (st.retry.length > 0 && now >= st.retryAt) {
+      const failed = await this.runActions(rule, st.retry, events);
+      st.retry = failed;
+      st.retryAt = now + RETRY_MS;
+      return;
+    }
+    if (!st.on) {
+      // Released already (or never fired): a new rising edge may fire again.
+      st.latched = false;
+      return;
+    }
+    if (!dataLost) {
+      st.releaseSince ??= now;
+      if (now - st.releaseSince < (rule.definition.offForS ?? 0) * 1000) return;
+    }
+
+    st.on = false;
+    st.latched = false;
+    st.releaseSince = null;
+    events.push({
+      ruleId: rule.id,
+      ruleName: rule.name,
+      kind: 'released',
+      detail: { dryRun: rule.dryRun, ...(dataLost ? { reason: 'data_lost' } : {}) },
+    });
+    const failed = await this.runActions(rule, rule.definition.elseActions, events);
+    st.retry = failed;
+    st.retryAt = now + RETRY_MS;
+  }
+
+  /** Runs actions in order; returns the connector commands that failed. */
+  private async runActions(rule: RuleRow, actions: RuleAction[], events: EngineEvent[]): Promise<RuleAction[]> {
+    const failed: RuleAction[] = [];
+    for (const action of actions) {
       if (rule.dryRun && action.type !== 'log') {
         events.push({
           ruleId: rule.id,
@@ -242,6 +358,7 @@ export class RulesEngine {
           detail: { action, result },
         });
       } catch (err) {
+        if (action.type === 'connector.set') failed.push(action);
         events.push({
           ruleId: rule.id,
           ruleName: rule.name,
@@ -250,7 +367,7 @@ export class RulesEngine {
         });
       }
     }
-    return events;
+    return failed;
   }
 
   private thresholdActive(
@@ -280,15 +397,43 @@ export class RulesEngine {
     return st.bandActive;
   }
 
-  private conditionPasses(
-    c: RuleDefinition['conditions'][number],
+  private groupPasses(
+    st: RuleState,
+    match: Match,
+    items: Condition[],
     snapshot: Snapshot,
     now: number,
+    path: string,
   ): boolean {
+    const results = items.map((c, i) => this.conditionPasses(st, c, snapshot, now, `${path}.${i}`));
+    return match === 'any' ? results.some(Boolean) : results.every(Boolean);
+  }
+
+  private conditionPasses(
+    st: RuleState,
+    c: Condition,
+    snapshot: Snapshot,
+    now: number,
+    path: string,
+  ): boolean {
+    if (c.kind === 'group') return this.groupPasses(st, c.match, c.items, snapshot, now, path);
     if (c.kind === 'metric') {
       const mv = snapshot.get(c.metric);
       if (!mv) return false;
-      return compare(c.op, mv.value, c.value);
+      let target = c.value;
+      if (c.valueMetric) {
+        const other = snapshot.get(c.valueMetric);
+        if (!other) return false;
+        target += other.value;
+      }
+      const active = st.bands.get(path) ?? false;
+      const slack = active ? (c.hysteresis ?? 0) : 0;
+      let pass: boolean;
+      if (slack > 0 && (c.op === '>' || c.op === '>=')) pass = mv.value >= target - slack;
+      else if (slack > 0 && (c.op === '<' || c.op === '<=')) pass = mv.value <= target + slack;
+      else pass = compare(c.op, mv.value, target);
+      st.bands.set(path, pass);
+      return pass;
     }
     // time_window in hub timezone
     const parts = new Intl.DateTimeFormat('en-GB', {

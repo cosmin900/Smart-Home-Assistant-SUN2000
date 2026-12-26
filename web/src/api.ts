@@ -22,6 +22,17 @@ export interface Connector {
   access: 'read' | 'control';
   enabled: boolean;
   health: ConnectorHealth | null;
+  outputs: ConnectorOutput[];
+}
+
+export interface ConnectorOutput {
+  id: string;
+  label: string;
+  kind: 'boolean' | 'number';
+  stateMetric?: string;
+  min?: number;
+  max?: number;
+  unit?: string;
 }
 
 export type RuleAction =
@@ -29,19 +40,43 @@ export type RuleAction =
   | { type: 'webhook'; url: string; method: 'GET' | 'POST' }
   | { type: 'connector.set'; connector: string; output: string; value: boolean | number | string };
 
+export type MetricCondition = {
+  kind: 'metric';
+  metric: string;
+  op: string;
+  value: number;
+  valueMetric?: string;
+  hysteresis?: number;
+};
+export type TimeCondition = { kind: 'time_window'; from: string; to: string; days: number[] };
+export type LeafCondition = MetricCondition | TimeCondition;
+export type Condition = LeafCondition | { kind: 'group'; match: 'all' | 'any'; items: LeafCondition[] };
+
 export interface RuleDefinition {
   trigger:
     | { kind: 'threshold'; metric: string; op: string; value: number; hysteresis: number; forS: number }
     | { kind: 'state'; metric: string; equals: number; forS: number }
+    | { kind: 'logic'; match: 'all' | 'any'; items: Condition[]; forS: number }
     | { kind: 'cron'; expr: string };
-  conditions: (
-    | { kind: 'metric'; metric: string; op: string; value: number }
-    | { kind: 'time_window'; from: string; to: string; days: number[] }
-  )[];
+  conditions: Condition[];
   actions: RuleAction[];
+  elseActions: RuleAction[];
+  offForS: number;
+  releaseOnStale: boolean;
   cooldownS: number;
   maxPerDay: number;
   requireFreshS: number;
+}
+
+export interface HistoryPoint {
+  ts: number;
+  value: number;
+  min?: number;
+  max?: number;
+}
+export interface History {
+  points: HistoryPoint[];
+  bucketMs: number;
 }
 
 export interface Rule {
@@ -74,7 +109,7 @@ export interface StatusResponse {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    headers: { ...(init?.body ? { 'content-type': 'application/json' } : {}), ...(init?.headers ?? {}) },
     ...init,
   });
   if (!res.ok) {
@@ -121,10 +156,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ output, value }),
     }),
-  history: (metric: string, from: number, to: number, resolution: 'raw' | 'hour') =>
-    request<{ points: { ts: number; value: number }[] }>(
-      `/api/samples/history?metric=${encodeURIComponent(metric)}&from=${from}&to=${to}&resolution=${resolution}`,
+  history: (metric: string, from: number, to: number, points = 400) =>
+    request<History>(
+      `/api/samples/history?metric=${encodeURIComponent(metric)}&from=${from}&to=${to}&resolution=auto&points=${points}`,
     ),
+  metrics: () => request<{ metrics: string[] }>('/api/samples/metrics'),
+  nameSensor: (key: string, sensor: string, name: string) =>
+    request<{ ok: true; sensor: string }>(`/api/connectors/${encodeURIComponent(key)}/sensor-name`, {
+      method: 'POST',
+      body: JSON.stringify({ sensor, name }),
+    }),
   rules: () => request<{ rules: Rule[] }>('/api/rules'),
   createRule: (body: unknown) => request('/api/rules', { method: 'POST', body: JSON.stringify(body) }),
   updateRule: (id: number, body: unknown) =>
@@ -170,12 +211,6 @@ export function subscribeLive(onMessage: (msg: Record<string, unknown>) => void)
     if (retry) clearTimeout(retry);
     socket?.close();
   };
-}
-
-export function fmtW(w: number | undefined): string {
-  if (w === undefined || !Number.isFinite(w)) return '—';
-  if (Math.abs(w) >= 1000) return `${(w / 1000).toFixed(2)} kW`;
-  return `${Math.round(w)} W`;
 }
 
 export function fmtTime(ts: number): string {

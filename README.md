@@ -14,18 +14,31 @@ login, joburi programate — totul local, într-un singur container.
   raportarea FusionSolar).
 - **Conector Shelly** (Gen2 RPC + Gen1 fallback) — citire + control releu,
   clasa de actuator pentru centrala electrică (prin contactor).
-- **Motor de reguli** — declanșatoare: prag cu histerezis, stare, cron;
-  durată minimă de susținere; condiții (metrici + ferestre orare);
-  acțiuni: log, webhook, comandă conector. Siguranțe: dry-run,
-  cooldown, max/zi, date proaspete obligatorii, jurnal de audit complet.
+- **Motor de reguli** — condiții combinate (toate / oricare, grupuri),
+  comparații între valori de la dispozitive diferite, ferestre orare și cron;
+  acțiuni „atunci” și „altfel” (pornește / oprește la loc), marjă
+  (histerezis), durată minimă, oprire de siguranță când dispar datele de la
+  senzor. Siguranțe: mod test (dry-run), cooldown, max/zi, date proaspete,
+  jurnal complet.
 - **Acces per conector**: doar citire vs control. Regulile pot comanda
   doar conectorii cu acces de control (validat la salvare).
 - **Login** cu utilizatori și roluri (admin / viewer), parole argon2id,
   sesiuni httpOnly, throttling la login.
 - **Date live** prin WebSocket; istoric brut 14 zile + agregate orare 400 zile
-  (joburi cron vizibile în pagina Cron / Tasks).
-- **WebUI** (React): Panou live, Energie (grafice), Reguli (editor complet),
-  Conectori, Evenimente, Cron, Utilizatori.
+  (joburi cron vizibile în pagina Setări).
+- **WebUI** (React, telefon și desktop): Acasă (temperaturi pe camere, energie,
+  comenzi rapide), Grafice (oră și valoare la atingere, min / max / medie,
+  tabel și CSV), Reguli (modele gata făcute, mod Simplu și Avansat),
+  Dispozitive (formulare pe tip, redenumire senzori), Jurnal, Setări.
+
+## Reguli pe scurt
+
+1. **Reguli → + Regulă nouă** și alege un model: *Termostat*, *Folosește
+   surplusul solar*, *Program orar* sau *Regulă goală*.
+2. Regula nouă pornește în **mod test**: vezi în Jurnal ce ar fi făcut, apoi
+   apasă **Treci pe real**.
+3. Ca să poată fi comandat, un dispozitiv trebuie să aibă bifat
+   **Permite comenzi**.
 
 ## Rulare locală (dev)
 
@@ -64,7 +77,7 @@ pune `METER_SIGN=-1` în config-ul conectorului (sau în .env la seed).
 ## Teste
 
 ```bash
-npm test         # 29 teste: registre (date reale capturate), motor reguli,
+npm test         # registre (date reale capturate), motor reguli,
                  # conectori contra simulator/mock, API cap-coadă
 npm run typecheck
 ```

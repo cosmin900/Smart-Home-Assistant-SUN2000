@@ -180,6 +180,32 @@ export class ConnectorManager {
     for (const key of [...this.runtimes.keys()]) await this.removeRuntime(key);
   }
 
+  /** The running driver, for features beyond poll/act. */
+  getInstance(key: string): Connector | undefined {
+    return this.runtimes.get(key)?.instance;
+  }
+
+  /** Keep the running record in step after a config change applied live. */
+  setRunningConfig(key: string, cfg: Record<string, unknown>): void {
+    const rt = this.runtimes.get(key);
+    if (rt) rt.record.config = cfg;
+  }
+
+  /** Move cached values to new metric ids after a metric was renamed. */
+  renameLatest(from: string, to: string): void {
+    const value = this.latest.get(from);
+    if (!value) return;
+    this.latest.delete(from);
+    this.latest.set(to, value);
+  }
+
+  /** Forget cached values of a connector that was renamed or deleted. */
+  forgetLatest(key: string): void {
+    for (const id of [...this.latest.keys()]) {
+      if (id.startsWith(`${key}.`)) this.latest.delete(id);
+    }
+  }
+
   getHealth(key: string): ConnectorHealth | null {
     return this.runtimes.get(key)?.health ?? null;
   }

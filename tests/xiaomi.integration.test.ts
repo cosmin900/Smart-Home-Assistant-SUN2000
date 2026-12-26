@@ -165,6 +165,12 @@ describe('xiaomi-mqtt connector against a mock gateway broker', () => {
     const fifthByMetric = Object.fromEntries(fifth.samples.map((s) => [s.metric, s.value]));
     expect(fifthByMetric['temp_dormitor_c']).toBe(23.0);
 
+    // Naming a sensor applies live: no reconnect, the last reading is kept.
+    expect(conn.renameSensor('mac_a4c138445566', 'Birou')).toMatchObject({ 'a4:c1:38:44:55:66': 'Birou' });
+    const sixth = await conn.poll();
+    expect(sixth.samples.find((s) => s.metric === 'temp_birou_c')?.value).toBe(21.5);
+    expect(conn.renameSensor('nu_exista', 'X')).toBeNull();
+
     await conn.stop();
   });
 

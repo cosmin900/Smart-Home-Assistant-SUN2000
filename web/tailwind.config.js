@@ -4,6 +4,7 @@ export default {
   theme: {
     extend: {
       colors: {
+        bg: '#0b0f14',
         panel: '#12181f',
         panel2: '#171e27',
         edge: '#232d38',

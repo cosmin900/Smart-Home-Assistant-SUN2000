@@ -1,22 +1,36 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, fmtDateTime, type RuleEvent } from '../api.js';
-import { btnGhostCls, Card } from '../ui.js';
+import { api, fmtDateTime, type Rule, type RuleAction, type RuleEvent } from '../api.js';
+import { useLive } from '../live.js';
+import { describeAction } from '../rules/model.js';
+import { Card, ErrorBox, PageTitle, Segmented } from '../ui.js';
 
-const KIND_STYLE: Record<string, string> = {
-  fired: 'text-accent',
-  action_ok: 'text-good',
-  action_error: 'text-bad',
-  skipped: 'text-slate-500',
+const KINDS: Record<string, [string, string]> = {
+  fired: ['Declanșată', 'bg-accent'],
+  released: ['Revenită', 'bg-info'],
+  action_ok: ['Executat', 'bg-good'],
+  action_error: ['Eroare', 'bg-bad'],
+  skipped: ['Sărită', 'bg-slate-500'],
+};
+
+const REASONS: Record<string, string> = {
+  no_data: 'lipsesc date',
+  stale_data: 'datele sunt prea vechi',
+  cooldown: 'pauză între porniri',
+  max_per_day: 'limita zilnică atinsă',
 };
 
 export function Events() {
+  const { connectors, ruleTick } = useLive();
   const [events, setEvents] = useState<RuleEvent[]>([]);
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [filter, setFilter] = useState<'all' | 'actions' | 'problems'>('all');
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const res = await api.ruleEvents(150);
-      setEvents(res.events);
+      const [e, r] = await Promise.all([api.ruleEvents(200), api.rules()]);
+      setEvents(e.events);
+      setRules(r.rules);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -24,29 +38,49 @@ export function Events() {
 
   useEffect(() => {
     void load();
-    const t = setInterval(() => void load(), 10000);
-    return () => clearInterval(t);
-  }, [load]);
+  }, [load, ruleTick]);
+
+  const shown = events.filter((e) =>
+    filter === 'all' ? true : filter === 'actions' ? e.kind === 'action_ok' : e.kind === 'action_error' || e.kind === 'skipped',
+  );
+
+  const text = (e: RuleEvent): string => {
+    const d = e.detail;
+    if (e.kind === 'skipped') return REASONS[String(d.reason)] ?? String(d.reason);
+    if (d.action) {
+      const what = describeAction(d.action as RuleAction, connectors);
+      if (e.kind === 'action_error') return `${what}: ${String(d.error)}`;
+      return d.dryRun ? `${what} (simulat, mod test)` : what;
+    }
+    if (d.error) return String(d.error);
+    if (d.reason === 'data_lost') return `oprire de siguranță: au dispărut datele${d.dryRun ? ' (mod test)' : ''}`;
+    return d.dryRun ? 'mod test' : '';
+  };
 
   return (
-    <Card title="Evenimente reguli (declanșări, acțiuni, săriri)">
-      {error && <div className="mb-3 text-bad">{error}</div>}
-      <div className="mb-3">
-        <button className={btnGhostCls} onClick={() => void load()}>Reîncarcă</button>
-      </div>
-      <div className="space-y-1.5 text-sm">
-        {events.map((ev) => (
-          <div key={ev.id} className="flex flex-wrap gap-3 rounded-lg border border-edge bg-panel2 px-3 py-2">
-            <span className="text-slate-500">{fmtDateTime(ev.ts)}</span>
-            <span className={`font-semibold ${KIND_STYLE[ev.kind] ?? ''}`}>{ev.kind}</span>
-            <span className="text-slate-400">regula #{ev.ruleId ?? '—'}</span>
-            <span className="min-w-0 flex-1 truncate text-slate-400" title={JSON.stringify(ev.detail)}>
-              {JSON.stringify(ev.detail)}
-            </span>
-          </div>
-        ))}
-        {events.length === 0 && <div className="text-slate-500">Niciun eveniment încă. Regulile își lasă aici fiecare decizie.</div>}
-      </div>
-    </Card>
+    <div className="space-y-5">
+      <PageTitle title="Jurnal" sub="Tot ce au decis și au făcut regulile." />
+      <Segmented value={filter} onChange={setFilter} options={[['all', 'Toate'], ['actions', 'Comenzi'], ['problems', 'Probleme']]} />
+      <ErrorBox error={error} />
+      <Card>
+        {shown.length === 0 && <div className="text-sm text-slate-500">Nimic de afișat.</div>}
+        <ul className="divide-y divide-edge">
+          {shown.map((e) => {
+            const [label, color] = KINDS[e.kind] ?? [e.kind, 'bg-slate-500'];
+            return (
+              <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 py-2 text-sm">
+                <span className="text-xs tabular-nums text-slate-500">{fmtDateTime(e.ts)}</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className={`h-2 w-2 rounded-full ${color}`} />
+                  {label}
+                </span>
+                <span className="font-medium">{rules.find((r) => r.id === e.ruleId)?.name ?? `Regula ${e.ruleId ?? '—'}`}</span>
+                <span className="text-slate-400">{text(e)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      </Card>
+    </div>
   );
 }
