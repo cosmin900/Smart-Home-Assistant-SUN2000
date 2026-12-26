@@ -40,6 +40,16 @@ export function Connectors(props: { isAdmin: boolean }) {
     void load();
   }, [load]);
 
+  const runAction = async (fn: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await fn();
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const save = async () => {
     if (!draft) return;
     setError(null);
@@ -94,35 +104,35 @@ export function Connectors(props: { isAdmin: boolean }) {
                 <div className="ml-auto flex flex-wrap gap-2">
                   {props.isAdmin && (
                     <>
-                      <button className={btnGhostCls} onClick={async () => { await api.pollConnector(c.key); await load(); }}>
+                      <button className={btnGhostCls} onClick={() => void runAction(() => api.pollConnector(c.key))}>
                         Citește acum
                       </button>
                       {c.type === 'shelly' && c.access === 'control' && (
                         <>
-                          <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'switch', true); await load(); }}>
+                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'switch', true))}>
                             Pornește
                           </button>
-                          <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'switch', false); await load(); }}>
+                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'switch', false))}>
                             Oprește
                           </button>
                         </>
                       )}
                       {c.type === 'lg-webos' && c.access === 'control' && (
                         <>
-                          <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'power', true); await load(); }}>
+                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'power', true))}>
                             Pornește TV
                           </button>
-                          <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'power', false); await load(); }}>
+                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'power', false))}>
                             Oprește TV
                           </button>
                         </>
                       )}
                       {c.type === 'govee-cloud' && c.access === 'control' && (
                         <>
-                          <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'power', true); await load(); }}>
+                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'power', true))}>
                             Pornește aeroterma
                           </button>
-                          <button className={btnGhostCls} onClick={async () => { await api.actConnector(c.key, 'power', false); await load(); }}>
+                          <button className={btnGhostCls} onClick={() => void runAction(() => api.actConnector(c.key, 'power', false))}>
                             Oprește aeroterma
                           </button>
                         </>
@@ -145,10 +155,7 @@ export function Connectors(props: { isAdmin: boolean }) {
                       </button>
                       <button
                         className={btnDangerCls}
-                        onClick={async () => {
-                          await api.deleteConnector(c.key);
-                          await load();
-                        }}
+                        onClick={() => void runAction(() => api.deleteConnector(c.key))}
                       >
                         Șterge
                       </button>

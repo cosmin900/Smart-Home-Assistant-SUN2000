@@ -21,6 +21,7 @@ import { goveeConfigSchema } from './connectors/govee.js';
 import type { Db } from './db/index.js';
 import {
   connectors as connectorsTable,
+  kv,
   ruleEvents,
   rules as rulesTable,
   users,
@@ -228,6 +229,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       enabled: body.enabled ? 1 : 0,
       createdAt: Date.now(),
     });
+    await db.insert(kv).values({ key: 'connectors_managed', value: 'user' }).onConflictDoNothing();
     await manager.reloadConnector(body.key);
     return { ok: true };
   });

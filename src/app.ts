@@ -20,6 +20,7 @@ import { openDb, openMemoryDb, type Db } from './db/index.js';
 import type Database from 'better-sqlite3';
 import {
   connectors as connectorsTable,
+  kv,
   ruleEvents,
   rules as rulesTable,
   users,
@@ -173,7 +174,11 @@ export async function buildHub(opts: BuildOptions = {}): Promise<Hub> {
       console.log(`[hub] seeded admin user '${config.seedAdminUser}'`);
     }
     const [{ value: connectorCount }] = await db.select({ value: count() }).from(connectorsTable);
-    if (connectorCount === 0 && config.huawei.host) {
+    // Seed the inverter only on a truly fresh install. Once the user has
+    // managed connectors themselves (flag set on any create, below and in the
+    // API), never resurrect a connector they deleted.
+    const seedFlags = await db.select().from(kv).where(eq(kv.key, 'connectors_managed'));
+    if (connectorCount === 0 && seedFlags.length === 0 && config.huawei.host) {
       await db.insert(connectorsTable).values({
         key: 'inverter',
         type: 'huawei-modbus',
@@ -190,6 +195,7 @@ export async function buildHub(opts: BuildOptions = {}): Promise<Hub> {
         createdAt: Date.now(),
       });
       console.log(`[hub] seeded huawei connector for ${config.huawei.host}:${config.huawei.port}`);
+      await db.insert(kv).values({ key: 'connectors_managed', value: 'seeded' }).onConflictDoNothing();
     }
   }
 
