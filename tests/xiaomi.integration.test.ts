@@ -174,6 +174,42 @@ describe('xiaomi-mqtt connector against a mock gateway broker', () => {
     await conn.stop();
   });
 
+  it('decodes the newer float codes and reports the ones it does not know', async () => {
+    const conn = makeConnector();
+    await conn.poll();
+    const float = (v: number) => {
+      const b = Buffer.alloc(4);
+      b.writeFloatLE(v);
+      return b.toString('hex');
+    };
+    brokerPublish('central/report', bleEvent(MAC1, 1, [
+      { eid: 19457, edata: float(21.37) },
+      { eid: 19458, edata: '37' },
+      { eid: 18435, edata: '60' },
+      { eid: 9999, edata: 'abcd' },
+    ]));
+    brokerPublish('central/report', bleEvent(MAC2, 1, [
+      { eid: 18433, edata: float(-3.5) },
+      { eid: 18440, edata: float(61.25) },
+    ]));
+    await sleep(60);
+    const result = await conn.poll();
+    const byMetric = Object.fromEntries(result.samples.map((s) => [s.metric, s.value]));
+    expect(byMetric).toMatchObject({
+      temp_dormitor_c: 21.4,
+      humidity_dormitor_pct: 55,
+      battery_dormitor_pct: 96,
+      temp_mac_a4c138445566_c: -3.5,
+      humidity_mac_a4c138445566_pct: 61.3,
+    });
+    expect(result.info).toMatchObject({
+      sensors: '2',
+      'citiri Bluetooth': '2',
+      'coduri necunoscute': '9999=abcd',
+    });
+    await conn.stop();
+  });
+
   it('fails the poll when the broker is unreachable', async () => {
     const record: ConnectorRecord = {
       id: 12,

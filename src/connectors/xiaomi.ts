@@ -11,7 +11,7 @@ export const xiaomiConfigSchema = z.object({
   password: z.string().optional(),
   clientId: z.string().min(1).default('home-hub'),
   /** BLE MAC (aa:bb:..) or gateway DID -> room name; drives the metric names. */
-  rooms: z.record(z.string()).default({}),
+  rooms: z.record(z.string(), z.string()).default({}),
   /** Sensors not seen for longer than this are no longer reported. */
   maxAgeS: z.number().int().min(60).max(86400).default(1800),
   timeoutMs: z.number().int().min(1000).max(30000).default(10000),
@@ -49,9 +49,12 @@ export function slugify(name: string): string {
  * bridge running on the gateway. The agent republishes the gateway's local
  * BLE traffic on the gateway's own MQTT broker; temperature/humidity sensors
  * arrive as `_async.ble_event` miio reports whose evt entries are MiBeacon
- * objects (already decrypted by the gateway, which holds the bind keys):
+ * objects (already decrypted by the gateway, which holds the bind keys).
+ * Sensors use one of two sets of codes, depending on model and firmware:
  *   4100 temperature int16LE x0.1 | 4102 humidity uint16LE x0.1
  *   4106 battery uint8           | 4109 temperature+humidity combined
+ *   18433/19457 temperature float32LE | 18434/19458 humidity uint8
+ *   18440/19464 humidity float32LE    | 18435/19459 battery uint8
  * Read-only: the hub never sends commands to the gateway.
  */
 export class XiaomiMqttConnector implements Connector {
@@ -64,6 +67,10 @@ export class XiaomiMqttConnector implements Connector {
   private readonly sensorDid = new Map<string, string>();
   private readonly lastFrame = new Map<string, number>();
   private readonly gatewayInfo: Record<string, string> = {};
+  /** Diagnostics shown on the device page, to explain "0 sensors". */
+  private messages = 0;
+  private bleEvents = 0;
+  private readonly unknownEvents = new Map<number, string>();
 
   constructor(record: ConnectorRecord) {
     this.key = record.key;
@@ -117,6 +124,7 @@ export class XiaomiMqttConnector implements Connector {
   }
 
   private onMessage(topic: string, payload: Buffer): void {
+    this.messages += 1;
     let json: unknown;
     try {
       json = JSON.parse(payload.toString('utf8'));
@@ -140,6 +148,7 @@ export class XiaomiMqttConnector implements Connector {
       if (this.lastFrame.get(mac) === params.frmCnt) return;
       this.lastFrame.set(mac, params.frmCnt);
     }
+    this.bleEvents += 1;
     if (params.dev?.did) this.sensorDid.set(mac, params.dev.did);
     const state = this.sensors.get(mac) ?? { ts: 0 };
     let touched = false;
@@ -159,6 +168,20 @@ export class XiaomiMqttConnector implements Connector {
         state.temperature = round1(data.readInt16LE(0) / 10);
         state.humidity = round1(data.readUInt16LE(2) / 10);
         touched = true;
+      } else if ((evt.eid === 18433 || evt.eid === 19457) && data.length >= 4) {
+        state.temperature = round1(data.readFloatLE(0));
+        touched = true;
+      } else if ((evt.eid === 18434 || evt.eid === 19458) && data.length >= 1) {
+        state.humidity = data.readUInt8(0);
+        touched = true;
+      } else if ((evt.eid === 18440 || evt.eid === 19464) && data.length >= 4) {
+        state.humidity = round1(data.readFloatLE(0));
+        touched = true;
+      } else if ((evt.eid === 18435 || evt.eid === 19459) && data.length >= 1) {
+        state.battery = data.readUInt8(0);
+        touched = true;
+      } else if (this.unknownEvents.has(evt.eid) || this.unknownEvents.size < 8) {
+        this.unknownEvents.set(evt.eid, evt.edata);
       }
     }
     if (touched) {
@@ -214,9 +237,15 @@ export class XiaomiMqttConnector implements Connector {
         samples.push({ metric: `battery_${slug}_pct`, value: state.battery });
       }
     }
-    return {
-      samples,
-      info: { ...this.gatewayInfo, sensors: String(active) },
+    const info: Record<string, string> = {
+      ...this.gatewayInfo,
+      sensors: String(active),
+      'mesaje de la gateway': String(this.messages),
+      'citiri Bluetooth': String(this.bleEvents),
     };
+    if (this.unknownEvents.size > 0) {
+      info['coduri necunoscute'] = [...this.unknownEvents].map(([eid, data]) => `${eid}=${data}`).join(', ');
+    }
+    return { samples, info };
   }
 }

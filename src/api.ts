@@ -18,6 +18,7 @@ import { lgWebosConfigSchema } from './connectors/lg-webos.js';
 import { shellyConfigSchema } from './connectors/shelly.js';
 import { truenasConfigSchema } from './connectors/truenas.js';
 import { goveeConfigSchema } from './connectors/govee.js';
+import { tuyaConfigSchema } from './connectors/tuya.js';
 import { slugify, xiaomiConfigSchema, XiaomiMqttConnector } from './connectors/xiaomi.js';
 import { CONNECTOR_OUTPUTS } from './connectors/capabilities.js';
 import type { Db } from './db/index.js';
@@ -100,6 +101,7 @@ function renameMetric(node: unknown, from: string, to: string): unknown | null {
 const CONFIG_SCHEMAS: Record<string, z.ZodTypeAny> = {
   'huawei-modbus': huaweiConfigSchema,
   shelly: shellyConfigSchema,
+  tuya: tuyaConfigSchema,
   'lg-webos': lgWebosConfigSchema,
   truenas: truenasConfigSchema,
   'govee-cloud': goveeConfigSchema,
@@ -258,7 +260,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     key: z.string().regex(/^[a-z0-9_-]{2,40}$/i),
     type: z.string().min(1),
     name: z.string().min(1).max(80),
-    config: z.record(z.unknown()).default({}),
+    config: z.record(z.string(), z.unknown()).default({}),
     intervalS: z.number().int().min(5).max(3600).default(30),
     access: z.enum(['read', 'control']).default('read'),
     enabled: z.boolean().default(true),
@@ -307,7 +309,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const body = z
       .object({
         name: z.string().min(1).max(80).optional(),
-        config: z.record(z.unknown()).optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
         intervalS: z.number().int().min(5).max(3600).optional(),
         access: z.enum(['read', 'control']).optional(),
         enabled: z.boolean().optional(),
@@ -537,15 +539,20 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     };
   });
 
-  const ruleWriteSchema = z.object({
+  const ruleFields = z.object({
     name: z.string().min(1).max(120),
+    enabled: z.boolean(),
+    dryRun: z.boolean(),
+    definition: ruleDefinitionSchema,
+  });
+  // Defaults belong to creation only: an edit must leave omitted fields alone.
+  const ruleCreateSchema = ruleFields.extend({
     enabled: z.boolean().default(true),
     dryRun: z.boolean().default(true),
-    definition: ruleDefinitionSchema,
   });
 
   app.post('/api/rules', { preHandler: requireAdmin }, async (req, reply) => {
-    const body = ruleWriteSchema.parse(req.body);
+    const body = ruleCreateSchema.parse(req.body);
     const targetError = await validateRuleTargets(body.definition);
     if (targetError) return reply.status(400).send({ error: targetError });
     const now = Date.now();
@@ -567,7 +574,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const id = Number((req.params as { id: string }).id);
     const rows = await db.select().from(rulesTable).where(eq(rulesTable.id, id)).limit(1);
     if (rows.length === 0) return reply.status(404).send({ error: 'rule not found' });
-    const body = ruleWriteSchema.partial().parse(req.body);
+    const body = ruleFields.partial().parse(req.body);
     if (body.definition) {
       const targetError = await validateRuleTargets(body.definition);
       if (targetError) return reply.status(400).send({ error: targetError });

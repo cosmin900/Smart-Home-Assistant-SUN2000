@@ -31,6 +31,29 @@ login, joburi programate — totul local, într-un singur container.
   tabel și CSV), Reguli (modele gata făcute, mod Simplu și Avansat),
   Dispozitive (formulare pe tip, redenumire senzori), Jurnal, Setări.
 
+## Prize Gosund / Tuya
+
+Conectorul `tuya` vorbește cu priza direct în rețeaua locală (protocoale 3.1,
+3.3, 3.4, 3.5, detectate automat): pornit / oprit și, la prizele cu contor,
+putere, curent și tensiune. Pentru fiecare priză sunt necesare:
+
+- **Adresa IP** — din router; fixeaz-o (rezervare DHCP) ca să nu se schimbe.
+- **Device ID** și **Local Key** — de la Tuya, o singură dată:
+  1. Cont pe [iot.tuya.com](https://iot.tuya.com) → **Cloud** → creează un
+     proiect (Smart Home; data center-ul regiunii contului, pentru România
+     de regulă *Central Europe*).
+  2. În proiect → **Devices → Link App Account → Add App Account** și scanează
+     codul QR din aplicația Tuya Smart / Smart Life (secțiunea „Me”).
+  3. Notează **Device ID** din lista de dispozitive.
+  4. **Cloud → API Explorer → Device Management → Query Device Details** →
+     câmpul `local_key`.
+
+Cheia se schimbă dacă scoți priza din aplicație și o adaugi din nou. Dacă
+priza nu răspunde deși IP-ul e corect, închide aplicația de pe telefon:
+prizele acceptă foarte puține conexiuni locale simultane. Meniurile
+platformei Tuya se mai schimbă; dacă apare „permission deny”, verifică pasul 2
+și că serviciul *IoT Core* e activ pe proiect.
+
 ## Reguli pe scurt
 
 1. **Reguli → + Regulă nouă** și alege un model: *Termostat*, *Folosește
@@ -85,7 +108,7 @@ npm run typecheck
 ## Structură
 
 - `src/modbus/` — client Modbus/TCP propriu + harta de registre Huawei verificată live
-- `src/connectors/` — drivere (huawei, shelly, lg-webos, truenas, govee-cloud, xiaomi-mqtt) + manager (pollere, backoff, sănătate)
+- `src/connectors/` — drivere (huawei, shelly, tuya, lg-webos, truenas, govee-cloud, xiaomi-mqtt) + manager (pollere, backoff, sănătate)
 - `src/rules/` — schema (zod) + motorul de reguli
 - `src/api.ts`, `src/app.ts` — REST + WebSocket + seed + scheduler
 - `web/` — interfața React (build în `dist-web/`, servită de backend)
