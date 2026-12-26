@@ -377,6 +377,19 @@ describe('api: on/off rules, history and renames', () => {
     expect(list.find((c) => c.key === 'gw')!.config.rooms).toEqual({ 'a4:c1:38:44:55:66': 'Birou' });
   });
 
+  it('keeps a rule switched off and live when only its name is edited', async () => {
+    const created = await call('POST', '/api/rules', {
+      name: 'de redenumit',
+      enabled: false,
+      dryRun: false,
+      definition: { trigger: { kind: 'cron', expr: '0 7 * * *' }, actions: [{ type: 'log' }] },
+    });
+    const id = created.json().rule.id as number;
+    expect((await call('PATCH', `/api/rules/${id}`, { name: 'alt nume' })).statusCode).toBe(200);
+    const rules = (await call('GET', '/api/rules')).json().rules as { id: number; name: string; enabled: boolean; dryRun: boolean }[];
+    expect(rules.find((r) => r.id === id)).toMatchObject({ name: 'alt nume', enabled: false, dryRun: false });
+  });
+
   it('downsamples history with min and max per bucket', async () => {
     const insert = hub.raw.prepare('INSERT INTO samples (ts, connector_key, metric, value) VALUES (?, ?, ?, ?)');
     const t0 = 1_700_000_000_000;

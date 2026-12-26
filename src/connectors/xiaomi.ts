@@ -11,7 +11,7 @@ export const xiaomiConfigSchema = z.object({
   password: z.string().optional(),
   clientId: z.string().min(1).default('home-hub'),
   /** BLE MAC (aa:bb:..) or gateway DID -> room name; drives the metric names. */
-  rooms: z.record(z.string()).default({}),
+  rooms: z.record(z.string(), z.string()).default({}),
   /** Sensors not seen for longer than this are no longer reported. */
   maxAgeS: z.number().int().min(60).max(86400).default(1800),
   timeoutMs: z.number().int().min(1000).max(30000).default(10000),
