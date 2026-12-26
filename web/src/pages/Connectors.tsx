@@ -3,30 +3,12 @@ import { api, fmtTime, type Connector } from '../api.js';
 import { btnCls, btnDangerCls, btnGhostCls, Card, ErrorBox, Field, inputCls } from '../ui.js';
 
 interface Draft {
-  json: string;
-}
-
-function fullTemplate(type: string): string {
-  return JSON.stringify(
-    {
-      key: '',
-      type,
-      name: '',
-      intervalS: 30,
-      access: 'read',
-      config: CONFIG_TEMPLATES[type] ?? {},
-    },
-    null,
-    2,
-  );
-}
-
-function connectorJson(c: Connector): string {
-  return JSON.stringify(
-    { key: c.key, type: c.type, name: c.name, intervalS: c.intervalS, access: c.access, config: c.config },
-    null,
-    2,
-  );
+  key: string;
+  type: string;
+  name: string;
+  intervalS: number;
+  access: 'read' | 'control';
+  configJson: string;
 }
 
 const CONFIG_TEMPLATES: Record<string, Record<string, unknown>> = {
@@ -43,7 +25,6 @@ export function Connectors(props: { isAdmin: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [templateType, setTemplateType] = useState<string>('huawei-modbus');
 
   const load = useCallback(async () => {
     try {
@@ -73,50 +54,25 @@ export function Connectors(props: { isAdmin: boolean }) {
     if (!draft) return;
     setError(null);
     try {
-      const parsed = JSON.parse(draft.json) as {
-        key?: unknown;
-        type?: unknown;
-        name?: unknown;
-        intervalS?: unknown;
-        access?: unknown;
-        config?: unknown;
-      };
-      const config = parsed.config;
-      if (typeof config !== 'object' || config === null || Array.isArray(config)) {
-        throw new Error('Câmpul "config" trebuie să fie un obiect JSON.');
-      }
-      const name = typeof parsed.name === 'string' ? parsed.name : '';
-      if (name.length === 0) throw new Error('Câmpul "name" este obligatoriu.');
-      const intervalS = typeof parsed.intervalS === 'number' ? parsed.intervalS : NaN;
-      if (!Number.isFinite(intervalS) || intervalS < 1) {
-        throw new Error('Câmpul "intervalS" trebuie să fie un număr ≥ 1.');
-      }
-      const access = parsed.access === 'control' ? 'control' : 'read';
+      const config = JSON.parse(draft.configJson) as Record<string, unknown>;
       if (editingKey) {
         const original = connectors.find((c) => c.key === editingKey);
-        if (parsed.key !== editingKey || (original !== undefined && parsed.type !== original.type)) {
-          throw new Error('Câmpurile "key" și "type" nu se pot schimba la editare.');
-        }
         await api.updateConnector(editingKey, {
-          name,
-          intervalS,
-          access,
-          config: config as Record<string, unknown>,
+          name: draft.name,
+          intervalS: draft.intervalS,
+          access: draft.access,
+          config,
+          ...(draft.key !== editingKey ? { newKey: draft.key } : {}),
+          ...(original && draft.type !== original.type ? { type: draft.type } : {}),
         });
       } else {
-        if (typeof parsed.key !== 'string' || parsed.key.length === 0) {
-          throw new Error('Câmpul "key" este obligatoriu.');
-        }
-        if (typeof parsed.type !== 'string' || parsed.type.length === 0) {
-          throw new Error('Câmpul "type" este obligatoriu.');
-        }
         await api.createConnector({
-          key: parsed.key,
-          type: parsed.type,
-          name,
-          intervalS,
-          access,
-          config: config as Record<string, unknown>,
+          key: draft.key,
+          type: draft.type,
+          name: draft.name,
+          intervalS: draft.intervalS,
+          access: draft.access,
+          config,
           enabled: true,
         });
       }
@@ -188,7 +144,14 @@ export function Connectors(props: { isAdmin: boolean }) {
                         className={btnGhostCls}
                         onClick={() => {
                           setEditingKey(c.key);
-                          setDraft({ json: connectorJson(c) });
+                          setDraft({
+                            key: c.key,
+                            type: c.type,
+                            name: c.name,
+                            intervalS: c.intervalS,
+                            access: c.access,
+                            configJson: JSON.stringify(c.config, null, 2),
+                          });
                         }}
                       >
                         Editează
@@ -213,8 +176,14 @@ export function Connectors(props: { isAdmin: boolean }) {
             onClick={() => {
               const type = types[0] ?? 'huawei-modbus';
               setEditingKey(null);
-              setTemplateType(type);
-              setDraft({ json: fullTemplate(type) });
+              setDraft({
+                key: '',
+                type,
+                name: '',
+                intervalS: 30,
+                access: 'read',
+                configJson: JSON.stringify(CONFIG_TEMPLATES[type] ?? {}, null, 2),
+              });
             }}
           >
             + Conector nou
@@ -224,27 +193,41 @@ export function Connectors(props: { isAdmin: boolean }) {
 
       {draft && (
         <Card title={editingKey ? `Editează ${editingKey}` : 'Conector nou'}>
-          {!editingKey && (
-            <div className="mb-3 max-w-xs">
-              <Field label="Șablon după tip (regenerează JSON-ul)">
-                <select
-                  className={inputCls}
-                  value={templateType}
-                  onChange={(e) => {
-                    setTemplateType(e.target.value);
-                    setDraft({ json: fullTemplate(e.target.value) });
-                  }}
-                >
-                  {types.map((t) => (
-                    <option key={t}>{t}</option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-          )}
-          <Field label="Totul se configurează din acest JSON: key (id-ul conectorului), type, name, intervalS (secunde), access (read/control) și config — setările conectorului (ex. apiKey, host)">
-            <textarea className={`${inputCls} font-mono`} rows={14} value={draft.json} onChange={(e) => setDraft({ json: e.target.value })} />
-          </Field>
+          <div className="grid gap-4 md:grid-cols-3">
+            <Field label="Cheie conector (ID unic)">
+              <input className={inputCls} value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value })} placeholder="aeroterma, inverter…" />
+            </Field>
+            <Field label="Tip">
+              <select
+                className={inputCls}
+                value={draft.type}
+                onChange={(e) =>
+                  setDraft({ ...draft, type: e.target.value, configJson: JSON.stringify(CONFIG_TEMPLATES[e.target.value] ?? {}, null, 2) })
+                }
+              >
+                {types.map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Nume">
+              <input className={inputCls} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+            </Field>
+            <Field label="Interval citire (secunde)">
+              <input className={inputCls} type="number" value={draft.intervalS} onChange={(e) => setDraft({ ...draft, intervalS: Number(e.target.value) })} />
+            </Field>
+            <Field label="Acces">
+              <select className={inputCls} value={draft.access} onChange={(e) => setDraft({ ...draft, access: e.target.value as 'read' | 'control' })}>
+                <option value="read">Doar citire</option>
+                <option value="control">Control (regulile îl pot comanda)</option>
+              </select>
+            </Field>
+          </div>
+          <div className="mt-4">
+            <Field label="Config (JSON) — setările tipului (ex. apiKey, host, port)">
+              <textarea className={`${inputCls} font-mono`} rows={7} value={draft.configJson} onChange={(e) => setDraft({ ...draft, configJson: e.target.value })} />
+            </Field>
+          </div>
           <div className="mt-4 flex gap-2">
             <button className={btnCls} onClick={() => void save()}>Salvează</button>
             <button className={btnGhostCls} onClick={() => { setDraft(null); setEditingKey(null); }}>Anulează</button>

@@ -176,3 +176,125 @@ describe('api', () => {
     expect(attempt.statusCode).toBe(403);
   });
 });
+
+describe('connector rename and type change', () => {
+  let hub: Hub;
+  let cookie = '';
+
+  beforeAll(async () => {
+    hub = await buildHub({ dbPath: ':memory:', seed: false, serveWeb: false });
+    await hub.app.ready();
+    const res = await hub.app.inject({
+      method: 'POST',
+      url: '/api/auth/setup',
+      payload: { username: 'admin2', password: 'parola-sigura-1' },
+    });
+    const sc = res.headers['set-cookie'];
+    cookie = String(Array.isArray(sc) ? sc[0] : sc).split(';')[0];
+  });
+  afterAll(async () => {
+    await hub.stop();
+  });
+
+  const auth = () => ({ cookie });
+
+  it('renames a connector and moves samples and rule references', async () => {
+    const created = await hub.app.inject({
+      method: 'POST',
+      url: '/api/connectors',
+      headers: auth(),
+      payload: {
+        key: 'vechi',
+        type: 'shelly',
+        name: 'Vechi',
+        config: { host: '192.0.2.10' },
+        intervalS: 30,
+        access: 'control',
+        enabled: true,
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    await hub.app.inject({
+      method: 'POST',
+      url: '/api/connectors',
+      headers: auth(),
+      payload: {
+        key: 'altul',
+        type: 'shelly',
+        name: 'Altul',
+        config: { host: '192.0.2.11' },
+        intervalS: 30,
+        access: 'read',
+        enabled: true,
+      },
+    });
+    hub.raw
+      .prepare(`INSERT INTO samples (ts, connector_key, metric, value) VALUES (?, 'vechi', 'switch_on', 1)`)
+      .run(Date.now());
+    const rule = await hub.app.inject({
+      method: 'POST',
+      url: '/api/rules',
+      headers: auth(),
+      payload: {
+        name: 'Regula test',
+        definition: {
+          trigger: { kind: 'cron', expr: '0 0 * * *' },
+          actions: [{ type: 'connector.set', connector: 'vechi', output: 'switch', value: true }],
+        },
+      },
+    });
+    expect(rule.statusCode).toBe(200);
+
+    const clash = await hub.app.inject({
+      method: 'PATCH',
+      url: '/api/connectors/vechi',
+      headers: auth(),
+      payload: { newKey: 'altul' },
+    });
+    expect(clash.statusCode).toBe(409);
+
+    const renamed = await hub.app.inject({
+      method: 'PATCH',
+      url: '/api/connectors/vechi',
+      headers: auth(),
+      payload: { newKey: 'nou' },
+    });
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json().key).toBe('nou');
+
+    const list = await hub.app.inject({ method: 'GET', url: '/api/connectors', headers: auth() });
+    const keys = (list.json().connectors as { key: string }[]).map((c) => c.key).sort();
+    expect(keys).toEqual(['altul', 'nou']);
+
+    const sample = hub.raw.prepare(`SELECT connector_key FROM samples`).get() as {
+      connector_key: string;
+    };
+    expect(sample.connector_key).toBe('nou');
+
+    const rules = await hub.app.inject({ method: 'GET', url: '/api/rules', headers: auth() });
+    expect(JSON.stringify(rules.json())).toContain('"connector":"nou"');
+    expect(JSON.stringify(rules.json())).not.toContain('"connector":"vechi"');
+  });
+
+  it('changes type only with a config valid for the new type', async () => {
+    const bad = await hub.app.inject({
+      method: 'PATCH',
+      url: '/api/connectors/nou',
+      headers: auth(),
+      payload: { type: 'govee-cloud' },
+    });
+    expect(bad.statusCode).toBe(400);
+    const good = await hub.app.inject({
+      method: 'PATCH',
+      url: '/api/connectors/nou',
+      headers: auth(),
+      payload: { type: 'govee-cloud', config: { apiKey: 'cheie-test', sku: 'H713C' } },
+    });
+    expect(good.statusCode).toBe(200);
+    const list = await hub.app.inject({ method: 'GET', url: '/api/connectors', headers: auth() });
+    const nou = (list.json().connectors as { key: string; type: string }[]).find(
+      (c) => c.key === 'nou',
+    );
+    expect(nou?.type).toBe('govee-cloud');
+  });
+});

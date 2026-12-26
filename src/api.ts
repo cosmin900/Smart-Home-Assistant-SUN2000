@@ -40,6 +40,33 @@ export interface ApiDeps {
   startedAt: number;
 }
 
+/**
+ * Deep-walk a parsed rule definition and replace connector references
+ * (`connector` / `connectorKey` fields) from oldKey to newKey.
+ * Returns the rewritten definition, or null when nothing referenced oldKey.
+ */
+export function replaceConnectorKey(node: unknown, oldKey: string, newKey: string): unknown | null {
+  let changed = false;
+  const walk = (n: unknown): unknown => {
+    if (Array.isArray(n)) return n.map(walk);
+    if (n !== null && typeof n === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(n as Record<string, unknown>)) {
+        if ((k === 'connector' || k === 'connectorKey') && v === oldKey) {
+          out[k] = newKey;
+          changed = true;
+        } else {
+          out[k] = walk(v);
+        }
+      }
+      return out;
+    }
+    return n;
+  };
+  const result = walk(node);
+  return changed ? result : null;
+}
+
 const CONFIG_SCHEMAS: Record<string, z.ZodTypeAny> = {
   'huawei-modbus': huaweiConfigSchema,
   shelly: shellyConfigSchema,
@@ -82,7 +109,7 @@ function parseDefinition(raw: string): RuleDefinition | null {
 }
 
 export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
-  const { db, manager, scheduler, wsHub } = deps;
+  const { db, raw, manager, scheduler, wsHub } = deps;
 
   // ---------------- auth ----------------
   app.get('/api/auth/state', async (req) => {
@@ -246,28 +273,78 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         intervalS: z.number().int().min(5).max(3600).optional(),
         access: z.enum(['read', 'control']).optional(),
         enabled: z.boolean().optional(),
+        newKey: z
+          .string()
+          .min(1)
+          .max(64)
+          .regex(/^[a-zA-Z0-9][a-zA-Z0-9-_]*$/)
+          .optional(),
+        type: z.string().min(1).max(64).optional(),
       })
       .parse(req.body);
-    let cfg = current.config;
-    if (body.config) {
-      try {
-        cfg = validateConnectorConfig(current.type, { ...current.config, ...body.config });
-      } catch (err) {
-        return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
-      }
+    const newKey = body.newKey && body.newKey !== key ? body.newKey : key;
+    if (newKey !== key) {
+      const clash = await db
+        .select()
+        .from(connectorsTable)
+        .where(eq(connectorsTable.key, newKey))
+        .limit(1);
+      if (clash.length > 0) return reply.status(409).send({ error: 'connector key taken' });
     }
-    await db
-      .update(connectorsTable)
-      .set({
-        name: body.name ?? current.name,
-        config: JSON.stringify(cfg),
-        intervalS: body.intervalS ?? current.intervalS,
-        access: body.access ?? current.access,
-        enabled: body.enabled === undefined ? (current.enabled ? 1 : 0) : body.enabled ? 1 : 0,
-      })
-      .where(eq(connectorsTable.key, key));
-    await manager.reloadConnector(key);
-    return { ok: true };
+    const newType = body.type ?? current.type;
+    let cfg = current.config;
+    try {
+      if (body.config) {
+        // On a type change the provided config replaces the old one wholesale;
+        // otherwise it merges over the current config.
+        cfg = validateConnectorConfig(
+          newType,
+          newType !== current.type ? body.config : { ...current.config, ...body.config },
+        );
+      } else if (newType !== current.type) {
+        cfg = validateConnectorConfig(newType, current.config);
+      }
+    } catch (err) {
+      return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+    const enabledInt = body.enabled === undefined ? (current.enabled ? 1 : 0) : body.enabled ? 1 : 0;
+    // One transaction: the connector row plus, on a rename, every place the
+    // old key is referenced (sample history and rule definitions).
+    const applyUpdate = raw.transaction(() => {
+      raw
+        .prepare(
+          `UPDATE connectors SET key = ?, type = ?, name = ?, config = ?, interval_s = ?, access = ?, enabled = ? WHERE key = ?`,
+        )
+        .run(
+          newKey,
+          newType,
+          body.name ?? current.name,
+          JSON.stringify(cfg),
+          body.intervalS ?? current.intervalS,
+          body.access ?? current.access,
+          enabledInt,
+          key,
+        );
+      if (newKey !== key) {
+        raw.prepare(`UPDATE samples SET connector_key = ? WHERE connector_key = ?`).run(newKey, key);
+        raw
+          .prepare(`UPDATE samples_hourly SET connector_key = ? WHERE connector_key = ?`)
+          .run(newKey, key);
+        const ruleRows = raw.prepare(`SELECT id, definition FROM rules`).all() as {
+          id: number;
+          definition: string;
+        }[];
+        const updRule = raw.prepare(`UPDATE rules SET definition = ? WHERE id = ?`);
+        for (const r of ruleRows) {
+          const replaced = replaceConnectorKey(JSON.parse(r.definition), key, newKey);
+          if (replaced) updRule.run(JSON.stringify(replaced), r.id);
+        }
+      }
+    });
+    applyUpdate();
+    if (newKey !== key) await manager.reloadConnector(key);
+    await manager.reloadConnector(newKey);
+    return { ok: true, key: newKey };
   });
 
   app.delete('/api/connectors/:key', { preHandler: requireAdmin }, async (req) => {
