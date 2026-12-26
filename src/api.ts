@@ -18,6 +18,7 @@ import { lgWebosConfigSchema } from './connectors/lg-webos.js';
 import { shellyConfigSchema } from './connectors/shelly.js';
 import { truenasConfigSchema } from './connectors/truenas.js';
 import { goveeConfigSchema } from './connectors/govee.js';
+import { tuyaConfigSchema } from './connectors/tuya.js';
 import { slugify, xiaomiConfigSchema, XiaomiMqttConnector } from './connectors/xiaomi.js';
 import { CONNECTOR_OUTPUTS } from './connectors/capabilities.js';
 import type { Db } from './db/index.js';
@@ -100,6 +101,7 @@ function renameMetric(node: unknown, from: string, to: string): unknown | null {
 const CONFIG_SCHEMAS: Record<string, z.ZodTypeAny> = {
   'huawei-modbus': huaweiConfigSchema,
   shelly: shellyConfigSchema,
+  tuya: tuyaConfigSchema,
   'lg-webos': lgWebosConfigSchema,
   truenas: truenasConfigSchema,
   'govee-cloud': goveeConfigSchema,

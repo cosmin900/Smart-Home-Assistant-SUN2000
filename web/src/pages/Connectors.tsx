@@ -9,7 +9,8 @@ import { btnCls, btnDangerCls, btnGhostCls, Card, Empty, ErrorBox, Field, inputC
 interface FieldSpec {
   name: string;
   label: string;
-  type?: 'number' | 'password' | 'checkbox' | 'sign';
+  type?: 'number' | 'password' | 'checkbox' | 'sign' | 'select';
+  options?: [value: string, label: string][];
   hint?: string;
   fallback?: string | number | boolean;
   required?: boolean;
@@ -26,6 +27,22 @@ const TYPES: Record<string, { title: string; about: string; fields: FieldSpec[] 
       { name: 'port', label: 'Port MQTT', type: 'number', fallback: 1883 },
       { name: 'username', label: 'Utilizator MQTT (dacă are)' },
       { name: 'password', label: 'Parolă MQTT (dacă are)', type: 'password' },
+    ],
+  },
+  tuya: {
+    title: 'Priză Gosund / Tuya',
+    about: 'Prize din aplicațiile Tuya, Smart Life sau Gosund, controlate local.',
+    fields: [
+      { ...HOST, label: 'Adresa IP a prizei', hint: 'O găsești în router, în lista de dispozitive' },
+      { name: 'deviceId', label: 'Device ID', required: true },
+      { name: 'localKey', label: 'Local Key', type: 'password', required: true, hint: '16 caractere, din platforma Tuya' },
+      {
+        name: 'version',
+        label: 'Versiune protocol',
+        type: 'select',
+        fallback: 'auto',
+        options: [['auto', 'Automat'], ['3.3', '3.3'], ['3.4', '3.4'], ['3.5', '3.5'], ['3.1', '3.1']],
+      },
     ],
   },
   shelly: {
@@ -182,6 +199,14 @@ function Editor(props: { initial: Draft; onClose: () => void }) {
                       <option value="1">Normal (pozitiv = import)</option>
                       <option value="-1">Inversat</option>
                     </select>
+                  ) : f.type === 'select' ? (
+                    <select className={inputCls} value={String(draft.config[f.name] ?? f.fallback)} onChange={(e) => setConfig(f.name, e.target.value)}>
+                      {f.options?.map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
                   ) : (
                     <input
                       className={inputCls}
@@ -272,7 +297,7 @@ export function Connectors({ isAdmin }: { isAdmin: boolean }) {
       type,
       name: TYPES[type]?.title ?? type,
       intervalS: 30,
-      control: type === 'shelly' || type === 'govee-cloud',
+      control: type === 'tuya' || type === 'shelly' || type === 'govee-cloud',
       config: {},
       json: TYPES[type] ? null : '{}',
     });

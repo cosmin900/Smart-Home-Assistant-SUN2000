@@ -12,6 +12,7 @@ export interface ConnectorOutput {
 
 export const CONNECTOR_OUTPUTS: Record<string, ConnectorOutput[]> = {
   shelly: [{ id: 'switch', label: 'Pornit / oprit', kind: 'boolean', stateMetric: 'relay_on' }],
+  tuya: [{ id: 'switch', label: 'Pornit / oprit', kind: 'boolean', stateMetric: 'relay_on' }],
   'govee-cloud': [
     { id: 'power', label: 'Pornit / oprit', kind: 'boolean', stateMetric: 'heater_on' },
     {
