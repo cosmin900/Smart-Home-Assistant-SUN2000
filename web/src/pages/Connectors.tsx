@@ -16,7 +16,7 @@ const CONFIG_TEMPLATES: Record<string, Record<string, unknown>> = {
   shelly: { host: '', port: 80, channel: 0 },
   'lg-webos': { host: '', port: 3000, secure: false, mac: '' },
   truenas: { baseUrl: '', apiKey: '', verifyTls: false },
-  'govee-cloud': { apiKey: '', sku: 'H713C', deviceId: '' },
+  'govee-cloud': { apiKey: '', sku: 'H713C', deviceId: '', baseUrl: 'https://openapi.api.govee.com' },
 };
 
 export function Connectors(props: { isAdmin: boolean }) {

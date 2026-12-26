@@ -10,7 +10,7 @@ export const goveeConfigSchema = z.object({
   sku: z.string().min(1).default('H713C'),
   /** Device id; learned on the first poll and persisted when left empty. */
   deviceId: z.string().default(''),
-  baseUrl: z.string().url().default('https://openapi.govee.com'),
+  baseUrl: z.string().url().default('https://openapi.api.govee.com'),
   timeoutMs: z.number().int().min(1000).max(30000).default(10000),
 });
 export type GoveeConfig = z.infer<typeof goveeConfigSchema>;

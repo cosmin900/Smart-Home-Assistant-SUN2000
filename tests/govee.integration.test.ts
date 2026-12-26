@@ -151,8 +151,8 @@ describe('govee-cloud connector against a mock platform API', () => {
     expect(byMetric['heater_target_temp_c']).toBe(22);
     expect(byMetric['heater_current_temp_c']).toBe(21.4);
     expect(byMetric['heater_mode']).toBe(3);
-    expect(info['model']).toBe('H713C');
-    expect(info['name']).toBe('Aeroterma');
+    expect(info?.['model']).toBe('H713C');
+    expect(info?.['name']).toBe('Aeroterma');
     expect(conn.takeConfigUpdates()).toEqual({ deviceId: DEVICE_ID });
     expect(conn.takeConfigUpdates()).toBeNull();
   });
