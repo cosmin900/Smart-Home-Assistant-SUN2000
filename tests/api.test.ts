@@ -298,3 +298,97 @@ describe('connector rename and type change', () => {
     expect(nou?.type).toBe('govee-cloud');
   });
 });
+
+describe('api: on/off rules, history and renames', () => {
+  let hub: Hub;
+  let cookie = '';
+
+  beforeAll(async () => {
+    hub = await buildHub({ dbPath: ':memory:', seed: false, serveWeb: false });
+    await hub.app.ready();
+    const setup = await hub.app.inject({
+      method: 'POST',
+      url: '/api/auth/setup',
+      payload: { username: 'testuser', password: 'parola-sigura-1' },
+    });
+    cookie = String(setup.headers['set-cookie']).split(';')[0];
+  });
+  afterAll(async () => {
+    await hub.stop();
+  });
+
+  const call = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: object) =>
+    hub.app.inject({ method, url, headers: { cookie }, payload });
+
+  it('saves a two-connector rule with elseActions and follows a connector rename', async () => {
+    for (const key of ['plug', 'room']) {
+      await call('POST', '/api/connectors', {
+        key,
+        type: 'shelly',
+        name: key,
+        config: { host: '192.0.2.30' },
+        access: 'control',
+      });
+    }
+    const set = (value: boolean) => ({ type: 'connector.set', connector: 'plug', output: 'switch', value });
+    const res = await call('POST', '/api/rules', {
+      name: 'Incalzire',
+      definition: {
+        trigger: {
+          kind: 'logic',
+          items: [{ kind: 'metric', metric: 'room.temp_living_c', op: '<', value: 0, valueMetric: 'room.target' }],
+        },
+        actions: [set(true)],
+        elseActions: [set(false)],
+      },
+    });
+    expect(res.statusCode).toBe(200);
+
+    expect((await call('PATCH', '/api/connectors/room', { newKey: 'senzori' })).statusCode).toBe(200);
+    const saved = (await call('GET', '/api/rules')).json().rules[0].definition;
+    expect(saved.trigger.items[0].metric).toBe('senzori.temp_living_c');
+    expect(saved.trigger.items[0].valueMetric).toBe('senzori.target');
+    expect(saved.elseActions).toHaveLength(1);
+  });
+
+  it('naming a sensor moves its history and rule references', async () => {
+    await call('POST', '/api/connectors', {
+      key: 'gw',
+      type: 'xiaomi-mqtt',
+      name: 'Gateway',
+      config: { host: '127.0.0.1', port: 1, timeoutMs: 1000 },
+    });
+    const old = 'temp_mac_a4c138445566_c';
+    hub.raw.prepare('INSERT INTO samples (ts, connector_key, metric, value) VALUES (1, ?, ?, 21)').run('gw', old);
+    await call('POST', '/api/rules', {
+      name: 'r',
+      definition: {
+        trigger: { kind: 'logic', items: [{ kind: 'metric', metric: `gw.${old}`, op: '<', value: 20 }] },
+        actions: [{ type: 'log' }],
+      },
+    });
+    const res = await call('POST', '/api/connectors/gw/sensor-name', { sensor: 'mac_a4c138445566', name: 'Birou' });
+    expect(res.statusCode).toBe(200);
+    const moved = hub.raw.prepare("SELECT metric FROM samples WHERE connector_key = 'gw' AND ts = 1").get();
+    expect(moved).toEqual({ metric: 'temp_birou_c' });
+    const rules = (await call('GET', '/api/rules')).json().rules as { name: string; definition: any }[];
+    expect(rules.find((r) => r.name === 'r')!.definition.trigger.items[0].metric).toBe('gw.temp_birou_c');
+    const list = (await call('GET', '/api/connectors')).json().connectors as { key: string; config: any }[];
+    expect(list.find((c) => c.key === 'gw')!.config.rooms).toEqual({ 'a4:c1:38:44:55:66': 'Birou' });
+  });
+
+  it('downsamples history with min and max per bucket', async () => {
+    const insert = hub.raw.prepare('INSERT INTO samples (ts, connector_key, metric, value) VALUES (?, ?, ?, ?)');
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 100; i++) insert.run(t0 + i * 1000, 'senzori', 'temp_living_c', i);
+    const res = await call(
+      'GET',
+      `/api/samples/history?metric=senzori.temp_living_c&from=${t0}&to=${t0 + 99_000}&resolution=auto&points=10`,
+    );
+    const body = res.json();
+    expect(body.bucketMs).toBe(10_000);
+    expect(body.points.length).toBeGreaterThanOrEqual(10);
+    expect(Math.max(...body.points.map((p: { max: number }) => p.max))).toBe(99);
+    expect(Math.min(...body.points.map((p: { min: number }) => p.min))).toBe(0);
+  });
+});

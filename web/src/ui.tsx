@@ -1,111 +1,140 @@
 import type { ReactNode } from 'react';
 
-export function Card(props: { title?: string; children: ReactNode; className?: string }) {
+export function Card(props: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <div className={`rounded-xl border border-edge bg-panel p-4 ${props.className ?? ''}`}>
-      {props.title && (
-        <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-          {props.title}
+    <section className={`rounded-2xl border border-edge bg-panel p-4 sm:p-5 ${props.className ?? ''}`}>
+      {(props.title || props.actions) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          {props.title && <h2 className="text-sm font-semibold text-slate-200">{props.title}</h2>}
+          {props.actions && <div className="ml-auto flex flex-wrap gap-2">{props.actions}</div>}
         </div>
       )}
       {props.children}
-    </div>
+    </section>
   );
 }
 
-export function BigValue(props: { label: string; value: string; sub?: string; tone?: 'good' | 'bad' | 'info' | 'accent' }) {
-  const tone =
-    props.tone === 'good'
-      ? 'text-good'
-      : props.tone === 'bad'
-        ? 'text-bad'
-        : props.tone === 'info'
-          ? 'text-info'
-          : props.tone === 'accent'
-            ? 'text-accent'
-            : 'text-slate-100';
+export function PageTitle(props: { title: string; sub?: string; children?: ReactNode }) {
   return (
-    <div className="rounded-xl border border-edge bg-panel p-4">
-      <div className="text-xs uppercase tracking-wider text-slate-400">{props.label}</div>
-      <div className={`mt-1 text-3xl font-semibold ${tone}`}>{props.value}</div>
-      {props.sub && <div className="mt-1 text-xs text-slate-500">{props.sub}</div>}
+    <div className="flex flex-wrap items-center gap-3">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">{props.title}</h1>
+        {props.sub && <p className="text-sm text-slate-400">{props.sub}</p>}
+      </div>
+      {props.children && <div className="ml-auto flex flex-wrap gap-2">{props.children}</div>}
     </div>
   );
 }
 
 export const inputCls =
-  'w-full rounded-lg border border-edge bg-panel2 px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent';
-export const labelCls = 'mb-1 block text-xs font-medium uppercase tracking-wide text-slate-400';
+  'w-full min-h-[40px] rounded-xl border border-edge bg-panel2 px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent';
+export const labelCls = 'mb-1 block text-xs font-medium text-slate-400';
 export const btnCls =
-  'rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-black hover:brightness-110 disabled:opacity-50';
+  'min-h-[40px] rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-black hover:brightness-110 disabled:opacity-50';
 export const btnGhostCls =
-  'rounded-lg border border-edge bg-panel2 px-3 py-2 text-sm text-slate-200 hover:border-slate-500 disabled:opacity-50';
+  'min-h-[40px] rounded-xl border border-edge bg-panel2 px-3 py-2 text-sm text-slate-200 hover:border-slate-500 disabled:opacity-50';
 export const btnDangerCls =
-  'rounded-lg border border-red-900 bg-red-950 px-3 py-2 text-sm text-red-300 hover:border-red-700 disabled:opacity-50';
+  'min-h-[40px] rounded-xl border border-red-900/70 bg-transparent px-3 py-2 text-sm text-red-300 hover:bg-red-950 disabled:opacity-50';
 
-export function Field(props: { label: string; children: ReactNode }) {
+export function Field(props: { label: string; hint?: string; children: ReactNode; className?: string }) {
   return (
-    <label className="block">
-      <span className={labelCls}>{props.label}</span>
-      {props.children}
-    </label>
+    <div className={props.className}>
+      <label className="block">
+        <span className={labelCls}>{props.label}</span>
+        {props.children}
+      </label>
+      {props.hint && <span className="mt-1 block text-xs text-slate-500">{props.hint}</span>}
+    </div>
   );
 }
 
 export function ErrorBox(props: { error: string | null }) {
   if (!props.error) return null;
   return (
-    <div className="rounded-lg border border-red-900 bg-red-950 px-3 py-2 text-sm text-red-300">
+    <div role="alert" className="rounded-xl border border-red-900 bg-red-950 px-3 py-2 text-sm text-red-300">
       {props.error}
     </div>
   );
 }
 
-/** Minimal SVG area/line chart for a single series. */
-export function MiniChart(props: {
-  points: { ts: number; value: number }[];
-  height?: number;
-  color?: string;
-  unit?: string;
-}) {
-  const { points } = props;
-  const height = props.height ?? 180;
-  const color = props.color ?? '#f5b942';
-  if (points.length < 2) {
-    return <div className="py-8 text-center text-sm text-slate-500">Date insuficiente pentru grafic.</div>;
-  }
-  const width = 900;
-  const minTs = points[0].ts;
-  const maxTs = points[points.length - 1].ts;
-  const values = points.map((p) => p.value);
-  let min = Math.min(...values, 0);
-  let max = Math.max(...values, 0);
-  if (max === min) max = min + 1;
-  const pad = (max - min) * 0.08;
-  min -= pad;
-  max += pad;
-  const x = (ts: number) => ((ts - minTs) / Math.max(1, maxTs - minTs)) * width;
-  const y = (v: number) => height - ((v - min) / (max - min)) * height;
-  const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.ts).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
-  const area = `${line} L${width},${height} L0,${height} Z`;
-  const zeroY = y(0);
+export function Empty(props: { title: string; children?: ReactNode }) {
   return (
-    <div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full" role="img">
-        <path d={area} fill={color} opacity={0.15} />
-        <path d={line} fill="none" stroke={color} strokeWidth={2} />
-        {min < 0 && max > 0 && (
-          <line x1={0} x2={width} y1={zeroY} y2={zeroY} stroke="#3a4656" strokeDasharray="4 4" />
-        )}
-      </svg>
-      <div className="mt-1 flex justify-between text-xs text-slate-500">
-        <span>
-          min {min.toFixed(0)} · max {max.toFixed(0)} {props.unit ?? ''}
-        </span>
-        <span>
-          {new Date(minTs).toLocaleString('ro-RO')} → {new Date(maxTs).toLocaleString('ro-RO')}
-        </span>
-      </div>
+    <div className="rounded-2xl border border-dashed border-edge px-4 py-8 text-center">
+      <div className="font-medium text-slate-300">{props.title}</div>
+      {props.children && <div className="mt-2 text-sm text-slate-500">{props.children}</div>}
     </div>
   );
+}
+
+export function Toggle(props: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={props.checked}
+      aria-label={props.label}
+      title={props.label}
+      disabled={props.disabled}
+      onClick={() => props.onChange(!props.checked)}
+      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+        props.checked ? 'bg-accent' : 'bg-slate-700'
+      }`}
+    >
+      <span
+        className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-all ${props.checked ? 'left-6' : 'left-1'}`}
+      />
+    </button>
+  );
+}
+
+export function Segmented<T extends string>(props: {
+  value: T;
+  options: [T, string][];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="inline-flex flex-wrap rounded-xl border border-edge bg-panel2 p-1">
+      {props.options.map(([v, label]) => (
+        <button
+          type="button"
+          key={v}
+          aria-pressed={props.value === v}
+          onClick={() => props.onChange(v)}
+          className={`rounded-lg px-3 py-1.5 text-sm ${
+            props.value === v ? 'bg-accent font-semibold text-black' : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Status is never colour alone: the dot always sits next to a word. */
+export function Status(props: { status: string | undefined }) {
+  const [cls, text] =
+    props.status === 'ok'
+      ? ['bg-good', 'Conectat']
+      : props.status === 'error'
+        ? ['bg-bad', 'Eroare']
+        : props.status === 'pending'
+          ? ['bg-slate-500', 'Se conectează']
+          : ['bg-slate-600', 'Oprit'];
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
+      <span className={`inline-block h-2 w-2 rounded-full ${cls}`} />
+      {text}
+    </span>
+  );
+}
+
+export function Badge(props: { tone?: 'warn' | 'good' | 'muted'; children: ReactNode }) {
+  const tone =
+    props.tone === 'warn'
+      ? 'bg-amber-900/40 text-amber-300'
+      : props.tone === 'good'
+        ? 'bg-emerald-900/40 text-emerald-300'
+        : 'bg-slate-800 text-slate-300';
+  return <span className={`rounded-full px-2.5 py-0.5 text-xs ${tone}`}>{props.children}</span>;
 }

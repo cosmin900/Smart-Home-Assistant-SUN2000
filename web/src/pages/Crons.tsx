@@ -16,6 +16,7 @@ export function Crons() {
   return (
     <Card title="Joburi programate (sistem + pollere + motor reguli)">
       {error && <div className="mb-3 text-bad">{error}</div>}
+      <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead>
           <tr className="text-slate-400">
@@ -36,6 +37,7 @@ export function Crons() {
           ))}
         </tbody>
       </table>
+      </div>
     </Card>
   );
 }

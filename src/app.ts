@@ -92,6 +92,7 @@ export async function buildHub(opts: BuildOptions = {}): Promise<Hub> {
   };
 
   const engine = new RulesEngine(config.tz, executeAction);
+  restoreRuleStates(raw, engine);
 
   let evaluating = false;
   const evaluateAndRecord = async (): Promise<void> => {
@@ -223,6 +224,40 @@ export async function buildHub(opts: BuildOptions = {}): Promise<Hub> {
       raw.close();
     },
   };
+}
+
+/**
+ * Rules with elseActions that had fired and not released before a restart
+ * stay "on", so the matching "off" command is not lost.
+ */
+function restoreRuleStates(raw: Database.Database, engine: RulesEngine): void {
+  const rows = raw.prepare('SELECT id, name, enabled, dry_run, definition FROM rules').all() as {
+    id: number;
+    name: string;
+    enabled: number;
+    dry_run: number;
+    definition: string;
+  }[];
+  const last = raw.prepare(
+    `SELECT ts, kind, detail FROM rule_events
+     WHERE rule_id = ? AND kind IN ('fired', 'released') ORDER BY ts DESC, id DESC LIMIT 1`,
+  );
+  for (const row of rows) {
+    try {
+      const definition = ruleDefinitionSchema.parse(JSON.parse(row.definition));
+      if (definition.elseActions.length === 0) continue;
+      const ev = last.get(row.id) as { ts: number; kind: string; detail: string } | undefined;
+      if (!ev || ev.kind !== 'fired') continue;
+      const dryRun = row.dry_run === 1;
+      if ((JSON.parse(ev.detail) as { dryRun?: boolean }).dryRun !== dryRun) continue;
+      engine.restoreOn(
+        { id: row.id, name: row.name, enabled: row.enabled === 1, dryRun, definition },
+        ev.ts,
+      );
+    } catch (err) {
+      console.error(`[rules] could not restore state of rule ${row.id}:`, err);
+    }
+  }
 }
 
 // Re-exported for tests/tools that need a row lookup by key.
